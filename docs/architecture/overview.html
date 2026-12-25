@@ -3,8 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Architecture Overview | VoiceLayer Documentation</title>
-<meta name="description" content="Runtime topology, crate boundaries, domain types, configuration precedence, audio capture, and dictation segmentation modes." />
+<title>Architecture Overview — VoiceLayer</title>
 <link rel="stylesheet" href="../assets/style.css" />
 </head>
 <body>
@@ -13,228 +12,43 @@
   <a class="vl-brand" href="../index.html">VoiceLayer Docs</a>
   <nav>
     <a href="../index.html">Home</a>
-    <a href="../architecture/overview.html" aria-current="page">Architecture</a>
+    <a href="overview.html" aria-current="page">Architecture</a>
+    <a href="inference-pipeline.html">Inference Pipeline</a>
+    <a href="host-injection.html">Host Injection</a>
     <a href="../guides/development.html">Development</a>
-    <a href="../guides/services.html">Services</a>
-    <a href="../guides/asr-providers.html">ASR providers</a>
-    <a href="../guides/llm-provider.html">LLM provider</a>
-    <a href="../guides/desktop.html">Desktop</a>
   </nav>
 </header>
-
 <main id="main">
+<h1>Architecture Overview</h1>
+<p>
+  VoiceLayer v0.3 is a <strong>100% pure-Rust backend workspace</strong> paired with a lightweight
+  <strong>Tauri v2</strong> desktop application. All Python runtime dependencies and JSON-RPC
+  stdio worker processes have been removed.
+</p>
 
-<h1 id="architecture-overview">Architecture Overview</h1>
+<h2>Crate Boundaries</h2>
+<table>
+  <thead><tr><th>Crate / App</th><th>Responsibility</th></tr></thead>
+  <tbody>
+    <tr><td><code>crates/voicelayer-core</code></td><td>Domain types (<code>CaptureSession</code>, <code>PreviewArtifact</code>, <code>InjectionPlan</code>, <code>ProviderDescriptor</code>) with <code>utoipa::ToSchema</code>, unified <code>config.toml</code> loader, and async UDS HTTP/1.1 + SSE <code>DaemonClient</code>.</td></tr>
+    <tr><td><code>crates/voicelayer-audio</code></td><td>Zero-allocation <code>cpal</code> capture, lock-free <code>ringbuf</code>, anti-aliased <code>rubato</code> Sinc resampler, 8-band Goertzel spectrum telemetry, 32 ms Silero/Energy VAD, and WAV/MP3/FLAC/OGG/M4A decoding.</td></tr>
+    <tr><td><code>crates/voicelayer-inference</code></td><td>Async <code>AsrEngine</code> &amp; <code>LlmEngine</code> traits, concurrent <code>ProviderRegistry</code>, managed <code>whisper-server</code>, OpenAI-compatible HTTP/SSE clients, feature-gated ONNX &amp; <code>whisper-rs</code> engines, deterministic post-processing, and SHA-256 verified <code>ModelManager</code>.</td></tr>
+    <tr><td><code>crates/voicelayer-host</code></td><td>Ubuntu GNOME Wayland AT-SPI2 + XDG Portals, macOS <code>AXUIElement</code> + multi-type <code>NSPasteboard</code> + <code>CGEvent</code>, and <code>tmux</code>/WezTerm/Kitty/bracketed-paste terminal adapters.</td></tr>
+    <tr><td><code>crates/voicelayer-storage</code></td><td>Owner-only (<code>0600</code>) SQLite WAL database with FTS5 full-text search for history, personal vocabulary, spoken snippets, prompt presets, and installed models.</td></tr>
+    <tr><td><code>crates/voicelayerd</code></td><td>Axum <code>/v1</code> HTTP + SSE daemon bound to an owner-only Unix domain socket (<code>0700</code> dir / <code>0600</code> socket) with code-first OpenAPI 3.1 export.</td></tr>
+    <tr><td><code>crates/voicelayer-cli</code></td><td><code>vl</code> CLI and interactive <code>ratatui</code> terminal dictation studio with live waveform rendering.</td></tr>
+    <tr><td><code>apps/desktop</code></td><td>Tauri v2 Rust host (tray, hotkeys, SSE bridge) and React 19 + TypeScript + Tailwind CSS v4 frontend rendering Studio, floating HUD, and Quick Action surfaces.</td></tr>
+  </tbody>
+</table>
 
-<nav id="TOC" role="doc-toc">
-<ul>
-<li><a href="#goals">Goals</a></li>
-<li><a href="#runtime-topology">Runtime Topology</a></li>
-<li><a href="#component-responsibilities">Component Responsibilities</a>
-<ul>
-<li><a href="#rust">Rust Workspace</a></li>
-<li><a href="#python">Python Worker</a></li>
-</ul></li>
-<li><a href="#domain-objects">Domain Objects</a></li>
-<li><a href="#transport-boundaries">Transport Boundaries</a></li>
-<li><a href="#configuration-precedence">Configuration Precedence</a></li>
-<li><a href="#audio-capture">Audio Capture</a></li>
-<li><a href="#dictation-segmentation">Dictation Segmentation</a></li>
-<li><a href="#silero-vad-pre-pass">Optional Silero VAD Pre-pass</a></li>
-<li><a href="#planned-adapters">Planned Adapters</a></li>
-</ul>
-</nav>
-
-<h2 id="goals">Goals</h2>
-<p>VoiceLayer handles two primary workflows through one shared domain model:</p>
-<ul>
-<li>Dictation: low-latency speech-to-text insertion into the focused GUI or
-terminal target.</li>
-<li>Composition: converting spoken intent or existing text into a structured
-preview before insertion (compose, rewrite, and translate).</li>
-</ul>
-
-<h2 id="runtime-topology">Runtime Topology</h2>
-<pre><code>+--------+   +--------------+      HTTP/JSON over UDS      +-------------+
-|  vl    |   |  vl-desktop  | &lt;--------------------------&gt; | voicelayerd |
-| (CLI)  |   |  (iced GUI)  |                              +-------------+
-+--------+   +--------------+                                     |
-                                                                  | JSON-RPC 2.0 over stdio
-                                                                  v
-                                                         +-------------------+
-                                                         | voicelayer_worker |
-                                                         +-------------------+</code></pre>
-<p><code>vl</code> and <code>vl-desktop</code> share the same <code>/v1</code>
-Unix domain socket, session table, and Server-Sent Events stream.
-<code>vl-desktop</code> also registers the global shortcut
-<code>voicelayer.dictation_toggle</code> (via XDG GlobalShortcuts on Linux or
-Carbon hotkeys on macOS) to trigger the same start/stop API calls as its UI
-controls.</p>
-
-<h2 id="component-responsibilities">Component Responsibilities</h2>
-<h3 id="rust">Rust Workspace</h3>
-<ul>
-<li><code>voicelayer-core</code>: domain types, typed config parsing, and shared
-UDS HTTP/SSE client.</li>
-<li><code>voicelayerd</code>: long-running daemon, <code>cpal</code> audio
-capture, segmented dictation orchestration, <code>/v1</code> HTTP API, and
-worker process supervision.</li>
-<li><code>voicelayer-cli</code> (<code>vl</code>): operator CLI, config
-management, terminal push-to-talk TUI, and terminal paste adapters.</li>
-<li><code>voicelayer-desktop</code> (<code>vl-desktop</code>): multi-window
-iced GUI, capture HUD overlay, global hotkeys, and optional system tray.</li>
-<li><code>voicelayer-ui</code>: shared color, spacing, and typography tokens.</li>
-</ul>
-
-<h3 id="python">Python Worker</h3>
-<ul>
-<li><code>python/voicelayer_worker</code>: JSON-RPC server, provider registry,
-unified Silero VAD pre-pass, WAV splitting/stitching, and backend drivers for
-<code>whisper.cpp</code>, MiMo-V2.5-ASR, Qwen3-ASR-1.7B, and OpenAI-compatible
-LLMs.</li>
-</ul>
-
-<h2 id="domain-objects">Domain Objects</h2>
-<p>The public contract types shared across Rust, Python, and OpenAPI are:</p>
-<ul>
-<li><code>CaptureSession</code></li>
-<li><code>TranscriptChunk</code></li>
-<li><code>CompositionReceipt</code></li>
-<li><code>PreviewArtifact</code></li>
-<li><code>InjectionPlan</code> and <code>InjectTarget</code></li>
-<li><code>ProviderDescriptor</code></li>
-<li><code>LanguageProfile</code> and <code>LanguageStrategy</code></li>
-<li><code>SegmentationMode</code> (<code>one_shot</code>, <code>fixed</code>,
-<code>vad_gated</code>)</li>
-</ul>
-<p>Global hotkey bindings and CLI keybindings stay client-side rather than
-becoming part of the daemon API schema.</p>
-
-<h2 id="transport-boundaries">Transport Boundaries</h2>
-<ul>
-<li>External control plane: HTTP/1.1 with JSON payloads over a Unix domain
-socket, documented in <code>openapi/voicelayerd.v1.yaml</code>.</li>
-<li>Live event feed: Server-Sent Events at <code>GET /v1/events/stream</code>.</li>
-<li>Rust-to-Python bridge: line-delimited JSON-RPC 2.0 over stdio, launched
-through the repository's <code>uv</code> environment. See
-<a href="./worker-protocol.html">Python Worker Protocol</a>.</li>
-</ul>
-
-<h2 id="configuration-precedence">Configuration Precedence</h2>
-<p>The <code>vl dictation foreground-ptt</code> command resolves options in three
-layers (highest precedence first):</p>
-<ol>
-<li><strong>CLI flags</strong> passed directly on the command line (such as
-<code>--language en</code>, <code>--key f9</code>, or
-<code>--default-stop-action inject</code>).</li>
-<li><strong>TOML config file</strong> managed with
-<code>vl config set &lt;key&gt; &lt;value&gt;</code> at the path printed by
-<code>vl config path</code> (typically
-<code>~/.config/voicelayer/config.toml</code>).</li>
-<li><strong>Struct defaults</strong> from
-<code>ForegroundPttConfig::default</code>.</li>
-</ol>
-<p>Supported <code>vl config set</code> keys:</p>
-<pre><code>foreground_ptt.language                    (BCP-47 tag; "none" clears)
-foreground_ptt.translate_to_english        bool
-foreground_ptt.keep_audio                  bool
-foreground_ptt.key                         space | enter | tab | f8 | f9 | f10
-foreground_ptt.tmux_target_pane            tmux pane id (%N); "none" clears
-foreground_ptt.wezterm_target_pane_id      wezterm pane id; "none" clears
-foreground_ptt.kitty_match                 kitten match expression; "none" clears
-foreground_ptt.copy_on_stop                bool
-foreground_ptt.default_stop_action         none | copy | inject | save
-foreground_ptt.restore_clipboard_on_exit   bool
-foreground_ptt.save_dir                    directory path; "none" clears
-foreground_ptt.provider_id                 whisper_cpp | mimo_v2_5_asr | qwen3_asr_1_7b; "none" clears</code></pre>
-<p>Boolean keys accept <code>true</code>/<code>false</code>,
-<code>1</code>/<code>0</code>, <code>yes</code>/<code>no</code>, or
-<code>on</code>/<code>off</code>.</p>
-
-<h2 id="audio-capture">Audio Capture</h2>
-<p><code>voicelayerd</code> captures microphone audio in process via
-<code>cpal</code> (PipeWire ALSA shim on Linux, CoreAudio on macOS), avoiding
-external recorder subprocesses. A dedicated capture thread converts incoming
-audio to mono <code>f32</code> samples in a continuous per-session buffer. WAV
-segments are sliced directly from that buffer and resampled to 16 kHz mono PCM,
-so segmented capture does not drop audio at chunk boundaries.</p>
-<p>When live dictation stops or a segment flushes, the daemon sends the WAV file
-to the Python worker's <code>transcribe</code> RPC, which routes to the
-requested <code>provider_id</code> (or defaults to <code>whisper-server</code>
-with <code>whisper-cli</code> fallback).</p>
-
-<h2 id="dictation-segmentation">Dictation Segmentation</h2>
-<p><code>StartDictationRequest.segmentation</code> selects how live dictation
-partitions audio:</p>
-<ul>
-<li><code>{"mode": "one_shot"}</code> (default): captures continuously from
-start to stop and transcribes the full WAV once on stop.</li>
-<li><code>{"mode": "fixed", "segment_secs": N}</code>: slices the capture
-buffer every <code>N</code> seconds and transcribes each finalized chunk in the
-background while recording continues. Stop waits for pending tasks and returns
-the joined transcript. With <code>keep_audio=true</code>,
-<code>DictationCaptureResult.audio_file</code> points at the per-session segment
-directory under
-<code>$XDG_RUNTIME_DIR/voicelayer/dictation/&lt;session_id&gt;/</code>.</li>
-<li><code>{"mode": "vad_gated", "probe_secs": P, "max_segment_secs": M, "silence_gap_probes": G}</code>:
-slices short probes every <code>P</code> seconds and classifies each probe via
-the worker's <code>segment_probe</code> RPC (Silero VAD). Speech probes
-accumulate and flush as a single WAV unit when <code>G</code> consecutive silent
-probes arrive (default <code>1</code>) or buffered duration reaches
-<code>M</code> seconds. If VAD is unavailable, probes fall back to a speech
-verdict so audio is never silently dropped.</li>
-</ul>
-<p>Live sessions emit typed events on <code>GET /v1/events/stream</code>:</p>
-<ul>
-<li><code>dictation.session_created</code>, <code>dictation.listening</code>,
-<code>dictation.transcribing</code>: core lifecycle transitions.</li>
-<li><code>dictation.segmented_started</code> and
-<code>dictation.vad_gated_started</code>: emitted when a segmented task starts.</li>
-<li><code>dictation.segment_recorded</code>,
-<code>dictation.segment_transcribed</code>, and
-<code>dictation.segment_transcribe_failed</code>: fixed-mode and per-unit
-transcription progress and errors.</li>
-<li><code>dictation.probe_analyzed</code>,
-<code>dictation.speech_unit_flushed</code>, and
-<code>dictation.speech_unit_transcribed</code>: VAD-gated probe classification
-and unit flush progress.</li>
-<li><code>dictation.completed</code> and <code>dictation.failed</code>: terminal
-session outcomes.</li>
-</ul>
-<p>Bounded single-clip capture (<code>POST /v1/dictation/capture</code>) and
-direct file transcription (<code>POST /v1/transcriptions</code>) always run a
-single <code>transcribe</code> call using the same provider routing.</p>
-
-<h2 id="silero-vad-pre-pass">Optional Silero VAD Pre-pass</h2>
-<p>When <code>VOICELAYER_WHISPER_VAD_ENABLED=true</code> and
-<code>VOICELAYER_WHISPER_VAD_MODEL_PATH</code> points to a Silero VAD v4 or v5
-ONNX model, <code>python/voicelayer_worker/pipeline.py</code> runs one shared
-VAD pre-pass before dispatching to any ASR backend (whisper.cpp, MiMo-V2.5-ASR,
-or Qwen3-ASR-1.7B). Non-speech regions are trimmed into a temporary 16-bit mono
-WAV, and pure-silence clips short-circuit to an empty transcript before model
-inference. Temporary WAV sidecars are removed in a <code>finally</code> block.</p>
-<p>Runtime dependencies (<code>numpy</code>, <code>onnxruntime</code>) live in
-the optional <code>vad</code> extra. If imports or VAD execution fail, the
-worker annotates the result notes and falls back to the original WAV. See
-<a href="../guides/asr-providers.html">ASR Providers</a> for tuning options.</p>
-
-<h2 id="planned-adapters">Planned Adapters</h2>
-<ul>
-<li>AT-SPI writable target discovery and text insertion (the
-<code>atspi_accessible_text</code> descriptor is registered, while direct
-insertion wiring is pending).</li>
-<li>Direct Kitty UNIX-socket remote control beyond the current
-<code>kitten @ send-text</code> integration used by <code>--kitty-match</code>.</li>
-</ul>
-<p>See <a href="./host-injection.html">Host Injection Strategy</a>,
-<a href="../guides/desktop.html">Desktop Shell</a>, and
-<a href="../guides/services.html">User Services</a> for shipped integrations.</p>
-
+<h2>Code-First OpenAPI 3.1 Contract</h2>
+<p>
+  Every <code>/v1</code> route is annotated with <code>#[utoipa::path]</code> and composed through
+  <code>utoipa_axum::router::OpenApiRouter</code>. Running
+  <code>cargo run -p voicelayerd -- --export-openapi openapi/voicelayerd.v1.yaml</code> regenerates
+  the canonical YAML specification, and integration tests fail immediately if the committed file
+  drifts from the compiled routes.
+</p>
 </main>
-
-<footer class="vl-footer">
-  <span>VoiceLayer: local-first voice composition layer for Ubuntu and macOS.</span>
-  <span>Documentation source: HTML files under <code>docs/</code>.</span>
-</footer>
 </body>
 </html>

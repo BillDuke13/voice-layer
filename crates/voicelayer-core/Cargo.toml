@@ -8,12 +8,11 @@ rust-version.workspace = true
 [features]
 default = []
 client = [
-    "dep:bytes",
-    "dep:http-body-util",
-    "dep:hyper",
-    "dep:hyper-util",
-    "dep:serde_json",
-    "dep:tokio",
+  "dep:bytes",
+  "dep:http-body-util",
+  "dep:hyper",
+  "dep:hyper-util",
+  "dep:tokio",
 ]
 
 [dependencies]
@@ -23,14 +22,14 @@ http-body-util = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
 serde.workspace = true
-serde_json = { workspace = true, optional = true }
+serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, optional = true }
 toml.workspace = true
+utoipa.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 voicelayer-testkit.workspace = true

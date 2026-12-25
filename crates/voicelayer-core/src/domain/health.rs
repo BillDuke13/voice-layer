@@ -1,53 +1,79 @@
-//! Health probe response payloads for `GET /v1/health` and `POST /v1/health/refresh`.
+//! Generic health, hardware acceleration, audio device, and host capability snapshots.
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
-/// Top-level daemon health response.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct HealthResponse {
-    /// `"ok"` when the worker probe succeeded, else `"degraded"`.
-    pub status: String,
-    pub socket_path: String,
-    pub version: String,
-    pub worker: WorkerHealthSummary,
+use super::ProviderKind;
+
+/// Readiness state of an individual subsystem or provider.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ComponentStatus {
+    Ready,
+    Degraded,
+    Unconfigured,
+    Unavailable,
 }
 
-/// Readiness report for the Python worker, configured backends, and host hotkey backend.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct WorkerHealthSummary {
-    pub status: String,
-    pub command: String,
-    pub asr_configured: bool,
-    pub asr_model_path: Option<String>,
-    pub asr_binary: Option<String>,
-    pub asr_error: Option<String>,
-    /// Active whisper dispatch mode: `"server"`, `"cli"`, or `"unconfigured"`.
+/// Generic health report for any registered ASR, LLM, or VAD provider.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct ProviderHealth {
+    pub id: String,
+    pub kind: ProviderKind,
+    pub status: ComponentStatus,
     #[serde(default)]
-    pub whisper_mode: Option<String>,
-    /// Base URL of the configured `whisper-server` endpoint, if enabled.
+    pub active_model: Option<String>,
     #[serde(default)]
-    pub whisper_server_url: Option<String>,
-    /// `true` when MiMo-V2.5-ASR paths exist on disk (weights load lazily on first transcribe).
+    pub endpoint: Option<String>,
     #[serde(default)]
-    pub mimo_configured: bool,
+    pub detail: Option<String>,
+}
+
+/// Detected host CPU/GPU hardware accelerators used for model recommendations.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct HardwareProfile {
+    pub os: String,
+    pub arch: String,
+    pub cpu_cores: usize,
+    pub accelerators: Vec<String>,
+    pub recommended_asr_engine: String,
+    pub recommended_asr_model: String,
+}
+
+/// Enumerated microphone input device.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct AudioDeviceInfo {
+    pub name: String,
+    pub is_default: bool,
+    pub sample_rate: Option<u32>,
+    pub channels: Option<u16>,
+}
+
+/// OS host integration capability and permission diagnostics.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct HostCapabilities {
+    pub platform: String,
+    pub session_type: String,
+    pub atspi_available: bool,
+    pub portal_global_shortcuts: bool,
+    pub portal_remote_desktop: bool,
+    pub macos_accessibility_granted: bool,
+    pub macos_input_monitoring_granted: bool,
+    pub clipboard_available: bool,
+    pub preferred_injection: String,
     #[serde(default)]
-    pub mimo_model_path: Option<String>,
-    #[serde(default)]
-    pub mimo_error: Option<String>,
-    /// `true` when the Qwen3-ASR-1.7B model directory exists on disk.
-    #[serde(default)]
-    pub qwen3_asr_configured: bool,
-    #[serde(default)]
-    pub qwen3_asr_model_path: Option<String>,
-    #[serde(default)]
-    pub qwen3_asr_error: Option<String>,
-    pub llm_configured: bool,
-    pub llm_model: Option<String>,
-    pub llm_endpoint: Option<String>,
-    pub llm_reachable: bool,
-    pub llm_error: Option<String>,
-    pub global_hotkeys_available: bool,
-    pub global_hotkeys_backend: Option<String>,
-    pub global_hotkeys_detail: Option<String>,
-    pub message: Option<String>,
+    pub notes: Vec<String>,
+}
+
+/// Top-level response returned by `GET /v1/health` and `POST /v1/health/refresh`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct HealthResponse {
+    pub status: ComponentStatus,
+    pub version: String,
+    pub socket_path: String,
+    pub data_dir: String,
+    pub audio_input_available: bool,
+    pub hardware: HardwareProfile,
+    pub host: HostCapabilities,
+    pub providers: Vec<ProviderHealth>,
 }

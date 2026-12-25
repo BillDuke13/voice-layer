@@ -3,8 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Desktop Shell Guide | VoiceLayer Documentation</title>
-<meta name="description" content="Using vl-desktop: navigation panels, workflows, Settings, capture HUD overlay, optional system tray, rendering and accessibility, environment variables, and global hotkeys." />
+<title>Desktop App &amp; Global Shortcuts — VoiceLayer</title>
 <link rel="stylesheet" href="../assets/style.css" />
 </head>
 <body>
@@ -13,186 +12,40 @@
   <a class="vl-brand" href="../index.html">VoiceLayer Docs</a>
   <nav>
     <a href="../index.html">Home</a>
-    <a href="../architecture/overview.html">Architecture</a>
-    <a href="../guides/development.html">Development</a>
-    <a href="../guides/services.html">Services</a>
-    <a href="../guides/asr-providers.html">ASR providers</a>
-    <a href="../guides/llm-provider.html">LLM provider</a>
-    <a href="../guides/desktop.html" aria-current="page">Desktop</a>
+    <a href="asr-providers.html">ASR providers</a>
+    <a href="llm-provider.html">LLM provider</a>
+    <a href="desktop.html" aria-current="page">Desktop</a>
+    <a href="services.html">Services</a>
   </nav>
 </header>
-
 <main id="main">
-
-<h1 id="vl-desktop">Desktop Shell (vl-desktop)</h1>
-
-<nav id="TOC" role="doc-toc">
+<h1>Tauri v2 Desktop App &amp; Hotkeys</h1>
+<p>
+  <code>vl-desktop</code> (built with Tauri v2, React 19, TypeScript, and Tailwind CSS v4 under
+  <code>apps/desktop</code>) provides three focused desktop surfaces connected to
+  <code>voicelayerd</code> over the local Unix domain socket and SSE stream:
+</p>
 <ul>
-<li><a href="#launch">Launch</a></li>
-<li><a href="#gui-panels">GUI Panels</a>
-<ul>
-<li><a href="#dictation">Dictation</a></li>
-<li><a href="#generative-workflows">Compose, Rewrite, Translate</a></li>
-<li><a href="#providers-doctor-history">Providers, Doctor, History</a></li>
-<li><a href="#settings">Settings</a></li>
-</ul></li>
-<li><a href="#capture-hud">Capture HUD Overlay</a></li>
-<li><a href="#system-tray">System Tray</a></li>
-<li><a href="#rendering-and-accessibility">Rendering and Accessibility</a></li>
-<li><a href="#environment-variables">Environment Variables</a></li>
-<li><a href="#relationship-to-the-daemon">Relationship to the Daemon</a></li>
-<li><a href="#global-hotkey">Global Hotkey</a></li>
-</ul>
-</nav>
-
-<p><code>vl-desktop</code> is an interactive <code>iced::daemon</code> GUI shell
-that talks to <code>voicelayerd</code> over the same <code>/v1</code> Unix
-socket as <code>vl</code>. Because it runs as an interactive desktop app rather
-than a background service, its client-side settings stay separate from
-<code>~/.config/voicelayer/voicelayerd.env</code>.</p>
-
-<h2 id="launch">Launch</h2>
-<pre><code>vl-desktop</code></pre>
-<p>If <code>voicelayerd</code> is not running yet, the window displays a
-<strong>Start daemon</strong> button that launches <code>voicelayerd</code> and
-waits for socket readiness.</p>
-
-<h2 id="gui-panels">GUI Panels</h2>
-<p>The sidebar provides eight tabs: Dictation, Compose, Rewrite, Translate,
-Providers, Doctor, History, and Settings.</p>
-
-<h3 id="dictation">Dictation</h3>
-<p>Start and stop live dictation from the main action button or the registered
-global shortcut. While active, the panel shows the current stage and renders
-the completed transcript and detected language upon stop.</p>
-<p>The capture options card exposes per-session settings: ASR provider selector,
-optional input language tag (blank for auto-detect), segmentation mode
-(One-shot, Fixed window, or VAD-gated), and a translate-to-English toggle. A
-bounded capture button calls <code>POST /v1/dictation/capture</code> for a
-single timed clip and is disabled while a live session is active.</p>
-
-<h3 id="generative-workflows">Compose, Rewrite, Translate</h3>
-<p>Each tab submits to its matching <code>/v1</code> endpoint and displays the
-returned <code>PreviewArtifact</code>. Once ready, an injection card lets you
-choose an <code>InjectTarget</code>, toggle <code>auto_submit</code>, and call
-<code>POST /v1/inject</code> to inspect the computed <code>InjectionPlan</code>
-without typing into another window automatically.</p>
-<ul>
-<li><strong>Compose</strong>: spoken prompt, optional archetype (email, issue,
-technical summary, etc.), and optional output language.</li>
-<li><strong>Rewrite</strong>: source text, style preset, and optional output
-language.</li>
-<li><strong>Translate</strong>: source text and required target language.</li>
+  <li><strong>Studio (<code>main</code>):</strong> Dictation workbench with 8-band real-time audio
+      spectrum, Workflows, Model Manager, Personal Dictionary &amp; Snippets, FTS5 History search,
+      System Doctor, and hot-reloading <code>config.toml</code> Settings.</li>
+  <li><strong>Floating HUD (<code>hud</code>):</strong> Frameless, non-activating pill capsule
+      showing live VAD voice state, 8-band waveform bars, partial transcript, and Stop/Cancel
+      controls without stealing editor focus.</li>
+  <li><strong>Selection Quick Action (<code>quick-action</code>):</strong> Spotlight command bar
+      that reads the focused app's selection, transforms it with a voice or preset instruction,
+      and replaces it in place on <kbd>Enter</kbd>.</li>
 </ul>
 
-<h3 id="providers-doctor-history">Providers, Doctor, History</h3>
-<ul>
-<li><strong>Providers</strong>: lists registered
-<code>ProviderDescriptor</code> entries with kind, transport, and local/remote
-status.</li>
-<li><strong>Doctor</strong>: displays daemon health, socket path, ASR and LLM
-configuration/reachability, and global hotkey availability, with an on-demand
-re-probe button (<code>POST /v1/health/refresh</code>).</li>
-<li><strong>History</strong>: lists recent <code>CaptureSession</code> records
-from <code>GET /v1/sessions</code>.</li>
-</ul>
-
-<h3 id="settings">Settings</h3>
-<p>Stores GUI-only workflow defaults locally in <code>desktop.toml</code>:</p>
-<ul>
-<li>Default output language (blank preserves source language)</li>
-<li>Default inject target</li>
-<li>One-shot capture window duration (5, 8, 12, 20, or 30 seconds)</li>
-<li>Surface opacity slider (0% to 100%) and Reduce Transparency toggle</li>
-</ul>
-<p>Live OS accessibility settings (Increase Contrast and Reduce Motion) are read
-from the desktop environment and displayed read-only.</p>
-
-<h2 id="capture-hud">Capture HUD Overlay</h2>
-<p>During live dictation or bounded capture, <code>vl-desktop</code> opens a
-borderless floating HUD pill showing capture state, a time-driven animated
-waveform, and a Stop control during live dictation.</p>
-<p>Always-on-top and centered placement are requested as compositor hints
-(<code>Position::Centered</code>). Compositors such as KWin and wlroots honor
-them; GNOME Wayland controls window placement directly and ignores
-always-on-top hints without layer-shell support.</p>
-
-<h2 id="system-tray">System Tray</h2>
-<p>Enabling the optional <code>tray</code> Cargo feature on Linux compiles in a
-StatusNotifierItem tray icon backed by <code>ksni</code> with three stateless
-actions: Toggle dictation, Show VoiceLayer, and Quit VoiceLayer. On GNOME Shell,
-displaying the tray requires the AppIndicator/KStatusNotifierItem extension; if
-no host is present, the app logs once and runs normally without a tray.</p>
-
-<h2 id="rendering-and-accessibility">Rendering and Accessibility</h2>
-<p><code>vl-desktop</code> layers an animated <code>wgpu</code>/WGSL backdrop
-shader over an opaque gradient fallback:</p>
-<ul>
-<li>On Wayland, fragment shaders cannot sample the desktop framebuffer behind
-the window, so translucent cards composite over the in-window backdrop rather
-than real desktop blur.</li>
-<li>If GPU rendering is unavailable, <code>iced</code> falls back to its
-<code>tiny-skia</code> software renderer where the custom shader is a no-op and
-the opaque gradient backdrop remains cleanly visible.</li>
-<li>Surface opacity and Reduce Transparency persist in
-<code>desktop.toml</code>. When OS Reduce Motion is enabled, shader frame ticks
-pause automatically.</li>
-</ul>
-
-<h2 id="environment-variables">Environment Variables</h2>
-<table>
-<thead>
-<tr>
-<th>Variable</th>
-<th>Purpose</th>
-<th>Default</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>VOICELAYER_DAEMON_BIN</code></td>
-<td>Path to the <code>voicelayerd</code> binary spawned by the Start daemon
-button.</td>
-<td><code>$HOME/.local/bin/voicelayerd</code> if present, then
-<code>$PATH</code> lookup</td>
-</tr>
-<tr>
-<td><code>VOICELAYER_LOG</code></td>
-<td><code>tracing_subscriber</code> env-filter for <code>vl-desktop</code>
-logs (<code>target=level[,target=level]*</code>).</td>
-<td><code>vl_desktop=info</code></td>
-</tr>
-</tbody>
-</table>
-<p>These variables are client-side only and are intentionally excluded from
-<code>systemd/voicelayerd.env.example</code> (enforced by
-<code>tests/python/test_env_example.py</code>). Set them in your shell profile
-or desktop launcher if needed.</p>
-
-<h2 id="relationship-to-the-daemon">Relationship to the Daemon</h2>
-<ul>
-<li><code>vl-desktop</code> uses the same <code>VOICELAYER_SOCKET_PATH</code>
-resolution as <code>vl</code> (see <a href="./services.html">User Services</a>).</li>
-<li>Live session updates, segmentation progress, and failures flow over the
-shared <code>GET /v1/events/stream</code> SSE connection.</li>
-</ul>
-
-<h2 id="global-hotkey">Global Hotkey</h2>
-<p>On Linux, <code>vl-desktop</code> registers the global shortcut
-<code>voicelayer.dictation_toggle</code> via
-<code>org.freedesktop.portal.GlobalShortcuts</code>. On macOS, it registers a
-system hotkey via <code>global-hotkey</code> (Carbon
-<code>RegisterEventHotKey</code>). Both invoke the same live dictation
-start/stop flow as the GUI buttons. When global hotkeys are unavailable,
-<code>vl-desktop</code> falls back to window-focused <code>F9</code>.</p>
-<p>For terminal workflows without the GUI, use
-<code>vl dictation foreground-ptt</code>.</p>
-
+<h2>Global Shortcuts &amp; Tray</h2>
+<p>
+  On Linux Wayland, <code>vl-desktop</code> binds shortcuts through the XDG
+  <code>GlobalShortcuts</code> portal, handling both <code>Activated</code> and
+  <code>Deactivated</code> signals for native Hold-to-Talk (<code>Alt+Space</code>), Toggle
+  Dictation (<code>F9</code>), Selection Quick Action (<code>Super+Shift+V</code>), and Paste Last
+  Transcript (<code>Super+Shift+L</code>). All shortcuts are customizable in <code>config.toml</code>
+  or the Studio Settings view.
+</p>
 </main>
-
-<footer class="vl-footer">
-  <span>VoiceLayer: local-first voice composition layer for Ubuntu and macOS.</span>
-  <span>Documentation source: HTML files under <code>docs/</code>.</span>
-</footer>
 </body>
 </html>

@@ -1,128 +1,180 @@
-//! Shared Unix-domain-socket HTTP/1.1 client for `voicelayerd`.
+//! Shared async HTTP/1.1 + Server-Sent Events client over the local Unix domain socket.
 
 use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
-use hyper::client::conn::http1;
-use hyper::{Request, StatusCode, header::HOST};
+use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 use tokio::net::UnixStream;
+use tokio::sync::mpsc;
+use uuid::Uuid;
 
-use crate::config::{VoiceLayerConfig, config_path, default_socket_path};
-use crate::domain::EventEnvelope;
+use crate::config::VoiceLayerConfig;
+use crate::domain::{
+    AudioDeviceInfo, CaptureSession, ComposeRequest, CompositionReceipt, CreatePresetRequest,
+    CreateSnippetRequest, CreateVocabularyRequest, DictationCaptureResult, EventEnvelope,
+    FocusedAppContext, HealthResponse, HistoryQuery, HistoryRecord, InjectRequest, InjectionPlan,
+    InjectionReceipt, ModelSpec, ProblemDetails, PromptPreset, ProviderDescriptor, RewriteRequest,
+    SelectionActionRequest, Snippet, StartDictationRequest, StopDictationRequest,
+    TranscribeRequest, TranscriptionResult, TranslateRequest, VocabularyEntry, WorkflowStreamDelta,
+};
 
-/// Errors returned by [`DaemonClient`].
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
-    #[error("failed to connect to daemon socket: {0}")]
-    Io(#[from] std::io::Error),
+    #[error("unable to connect to voicelayerd at {socket_path}: {source}")]
+    Connect {
+        socket_path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("HTTP transport error: {0}")]
-    Hyper(#[from] hyper::Error),
-    #[error("failed to construct HTTP request: {0}")]
-    Http(#[from] hyper::http::Error),
-    #[error("failed to serialize or parse JSON: {0}")]
+    Http(#[from] hyper::Error),
+    #[error("HTTP request build error: {0}")]
+    HttpBuild(#[from] hyper::http::Error),
+    #[error("JSON encode/decode error: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("daemon returned non-success status {status}: {body}")]
-    HttpStatus { status: StatusCode, body: String },
+    #[error("daemon returned HTTP {status}: {detail}")]
+    Api { status: u16, detail: String },
+    #[error("invalid UTF-8 in SSE stream: {0}")]
+    Utf8(#[from] std::string::FromUtf8Error),
 }
 
-/// Resolve the daemon socket path: `VOICELAYER_SOCKET_PATH`, then `[daemon] socket_path`
-/// in `config.toml`, then [`default_socket_path`].
-pub fn resolve_socket_path() -> PathBuf {
-    if let Some(override_path) = std::env::var_os("VOICELAYER_SOCKET_PATH")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-    {
-        return override_path;
-    }
-    if let Ok(path) = config_path()
-        && let Ok(config) = VoiceLayerConfig::load_file_only(&path)
-        && config.daemon.socket_path_raw.is_some()
-    {
-        return config.daemon.socket_path();
-    }
-    default_socket_path()
-}
-
-/// HTTP/1.1 JSON and SSE client talking to `voicelayerd` over a Unix domain socket.
+/// Typed client talking to `voicelayerd` over its local Unix domain socket.
 #[derive(Debug, Clone)]
 pub struct DaemonClient {
     socket_path: PathBuf,
 }
 
 impl DaemonClient {
-    pub fn new(socket_path: PathBuf) -> Self {
-        Self { socket_path }
-    }
-
-    pub fn from_env() -> Self {
-        Self::new(resolve_socket_path())
+    pub fn new(socket_path: impl Into<PathBuf>) -> Self {
+        Self {
+            socket_path: socket_path.into(),
+        }
     }
 
     pub fn socket_path(&self) -> &Path {
         &self.socket_path
     }
 
-    /// Issue a `GET` request and deserialize the JSON response body.
-    pub async fn get_json<TResponse>(&self, path: &str) -> Result<TResponse, ClientError>
-    where
-        TResponse: DeserializeOwned,
-    {
-        let request = Request::get(path)
-            .header(HOST, "localhost")
-            .body(Full::new(Bytes::new()))?;
-        self.send_json(request).await
+    pub async fn health(&self) -> Result<HealthResponse, ClientError> {
+        self.get_json("/v1/health").await
     }
 
-    /// Issue a `POST` request with a JSON body and deserialize the JSON response body.
-    pub async fn post_json<TRequest, TResponse>(
+    pub async fn refresh_health(&self) -> Result<HealthResponse, ClientError> {
+        self.post_empty("/v1/health/refresh").await
+    }
+
+    pub async fn providers(&self) -> Result<Vec<ProviderDescriptor>, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct Wrap {
+            providers: Vec<ProviderDescriptor>,
+        }
+        let wrap: Wrap = self.get_json("/v1/providers").await?;
+        Ok(wrap.providers)
+    }
+
+    pub async fn audio_devices(&self) -> Result<Vec<AudioDeviceInfo>, ClientError> {
+        self.get_json("/v1/audio/devices").await
+    }
+
+    pub async fn get_config(&self) -> Result<VoiceLayerConfig, ClientError> {
+        self.get_json("/v1/config").await
+    }
+
+    pub async fn update_config(
+        &self,
+        config: &VoiceLayerConfig,
+    ) -> Result<VoiceLayerConfig, ClientError> {
+        self.send_json(Method::PATCH, "/v1/config", Some(config))
+            .await
+    }
+
+    pub async fn sessions(&self) -> Result<Vec<CaptureSession>, ClientError> {
+        self.get_json("/v1/sessions").await
+    }
+
+    pub async fn start_dictation(
+        &self,
+        req: &StartDictationRequest,
+    ) -> Result<CaptureSession, ClientError> {
+        self.post_json("/v1/sessions/dictation/start", req).await
+    }
+
+    pub async fn stop_dictation(
+        &self,
+        session_id: Uuid,
+        req: &StopDictationRequest,
+    ) -> Result<DictationCaptureResult, ClientError> {
+        self.post_json(&format!("/v1/sessions/dictation/{session_id}/stop"), req)
+            .await
+    }
+
+    pub async fn cancel_dictation(&self, session_id: Uuid) -> Result<(), ClientError> {
+        let _: serde_json::Value = self
+            .post_empty(&format!("/v1/sessions/dictation/{session_id}/cancel"))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn transcribe(
+        &self,
+        req: &TranscribeRequest,
+    ) -> Result<TranscriptionResult, ClientError> {
+        self.post_json("/v1/transcriptions", req).await
+    }
+
+    pub async fn compose(&self, req: &ComposeRequest) -> Result<CompositionReceipt, ClientError> {
+        self.post_json("/v1/workflows/compose", req).await
+    }
+
+    pub async fn rewrite(&self, req: &RewriteRequest) -> Result<CompositionReceipt, ClientError> {
+        self.post_json("/v1/workflows/rewrite", req).await
+    }
+
+    pub async fn translate(
+        &self,
+        req: &TranslateRequest,
+    ) -> Result<CompositionReceipt, ClientError> {
+        self.post_json("/v1/workflows/translate", req).await
+    }
+
+    pub async fn selection_action(
+        &self,
+        req: &SelectionActionRequest,
+    ) -> Result<CompositionReceipt, ClientError> {
+        self.post_json("/v1/workflows/selection-action", req).await
+    }
+
+    /// Stream tokens from any workflow endpoint (`compose`, `rewrite`, `translate`, `selection-action`).
+    pub async fn stream_workflow<B: Serialize>(
         &self,
         path: &str,
-        payload: &TRequest,
-    ) -> Result<TResponse, ClientError>
-    where
-        TRequest: Serialize,
-        TResponse: DeserializeOwned,
-    {
-        let body = serde_json::to_vec(payload)?;
-        let request = Request::post(path)
-            .header(HOST, "localhost")
-            .header("content-type", "application/json")
-            .body(Full::new(Bytes::from(body)))?;
-        self.send_json(request).await
-    }
-
-    /// Open `GET /v1/events/stream` and invoke `on_event` for each decoded [`EventEnvelope`].
-    ///
-    /// Returns `Ok(())` when the stream ends or `on_event` returns `false`.
-    pub async fn stream_events<F>(&self, mut on_event: F) -> Result<(), ClientError>
-    where
-        F: FnMut(EventEnvelope) -> bool,
-    {
-        let mut sender = self.connect().await?;
-        let request = Request::get("/v1/events/stream")
-            .header(HOST, "localhost")
-            .body(Full::new(Bytes::new()))?;
-        let response = sender.send_request(request).await?;
-        let status = response.status();
+        body: &B,
+        tx: mpsc::UnboundedSender<WorkflowStreamDelta>,
+    ) -> Result<(), ClientError> {
+        let payload = serde_json::to_vec(body)?;
+        let mut resp = self
+            .raw_request(Method::POST, path, Some(payload), Some("text/event-stream"))
+            .await?;
+        let status = resp.status();
         if !status.is_success() {
-            let body = response.into_body().collect().await?.to_bytes();
-            return Err(ClientError::HttpStatus {
-                status,
-                body: String::from_utf8_lossy(&body).into_owned(),
-            });
+            let bytes = resp.into_body().collect().await?.to_bytes();
+            return Err(api_error(status, &bytes));
         }
-
-        let mut body = response.into_body();
-        let mut decoder = SseDecoder::default();
-        while let Some(frame) = body.frame().await {
+        let mut buffer = String::new();
+        while let Some(frame) = resp.body_mut().frame().await {
             let frame = frame?;
             if let Some(chunk) = frame.data_ref() {
-                for event in decoder.push(chunk) {
-                    if !on_event(event) {
+                buffer.push_str(&String::from_utf8_lossy(chunk));
+                while let Some(idx) = buffer.find("\n\n") {
+                    let block = buffer[..idx].to_owned();
+                    buffer.drain(..idx + 2);
+                    if let Some(data) = extract_sse_data(&block)
+                        && let Ok(delta) = serde_json::from_str::<WorkflowStreamDelta>(&data)
+                        && tx.send(delta).is_err()
+                    {
                         return Ok(());
                     }
                 }
@@ -131,146 +183,276 @@ impl DaemonClient {
         Ok(())
     }
 
-    async fn connect(&self) -> Result<http1::SendRequest<Full<Bytes>>, ClientError> {
-        let stream = UnixStream::connect(&self.socket_path).await?;
-        let io = TokioIo::new(stream);
-        let (sender, connection) = http1::handshake(io).await?;
-        tokio::spawn(async move {
-            let _ = connection.await;
-        });
-        Ok(sender)
+    pub async fn host_context(&self) -> Result<FocusedAppContext, ClientError> {
+        self.get_json("/v1/host/context").await
     }
 
-    async fn send_json<TResponse>(
+    pub async fn plan_injection(&self, req: &InjectRequest) -> Result<InjectionPlan, ClientError> {
+        self.post_json("/v1/inject/plan", req).await
+    }
+
+    pub async fn execute_injection(
         &self,
-        request: Request<Full<Bytes>>,
-    ) -> Result<TResponse, ClientError>
-    where
-        TResponse: DeserializeOwned,
-    {
-        let mut sender = self.connect().await?;
-        let response = sender.send_request(request).await?;
-        let status = response.status();
-        let bytes = response.into_body().collect().await?.to_bytes();
+        req: &InjectRequest,
+    ) -> Result<InjectionReceipt, ClientError> {
+        self.post_json("/v1/inject/execute", req).await
+    }
+
+    pub async fn paste_last(&self) -> Result<InjectionReceipt, ClientError> {
+        self.post_empty("/v1/inject/paste-last").await
+    }
+
+    pub async fn list_models(&self) -> Result<Vec<ModelSpec>, ClientError> {
+        self.get_json("/v1/models").await
+    }
+
+    pub async fn pull_model(&self, model_id: &str) -> Result<ModelSpec, ClientError> {
+        self.post_empty(&format!("/v1/models/{model_id}/pull"))
+            .await
+    }
+
+    pub async fn activate_model(&self, model_id: &str) -> Result<ModelSpec, ClientError> {
+        self.post_empty(&format!("/v1/models/{model_id}/activate"))
+            .await
+    }
+
+    pub async fn delete_model(&self, model_id: &str) -> Result<(), ClientError> {
+        let _: serde_json::Value = self
+            .send_json::<(), _>(Method::DELETE, &format!("/v1/models/{model_id}"), None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_vocabulary(&self) -> Result<Vec<VocabularyEntry>, ClientError> {
+        self.get_json("/v1/vocabulary").await
+    }
+
+    pub async fn add_vocabulary(
+        &self,
+        req: &CreateVocabularyRequest,
+    ) -> Result<VocabularyEntry, ClientError> {
+        self.post_json("/v1/vocabulary", req).await
+    }
+
+    pub async fn delete_vocabulary(&self, id: Uuid) -> Result<(), ClientError> {
+        let _: serde_json::Value = self
+            .send_json::<(), _>(Method::DELETE, &format!("/v1/vocabulary/{id}"), None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_snippets(&self) -> Result<Vec<Snippet>, ClientError> {
+        self.get_json("/v1/snippets").await
+    }
+
+    pub async fn add_snippet(&self, req: &CreateSnippetRequest) -> Result<Snippet, ClientError> {
+        self.post_json("/v1/snippets", req).await
+    }
+
+    pub async fn delete_snippet(&self, id: Uuid) -> Result<(), ClientError> {
+        let _: serde_json::Value = self
+            .send_json::<(), _>(Method::DELETE, &format!("/v1/snippets/{id}"), None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_presets(&self) -> Result<Vec<PromptPreset>, ClientError> {
+        self.get_json("/v1/presets").await
+    }
+
+    pub async fn add_preset(&self, req: &CreatePresetRequest) -> Result<PromptPreset, ClientError> {
+        self.post_json("/v1/presets", req).await
+    }
+
+    pub async fn delete_preset(&self, id: &str) -> Result<(), ClientError> {
+        let _: serde_json::Value = self
+            .send_json::<(), _>(Method::DELETE, &format!("/v1/presets/{id}"), None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_history(
+        &self,
+        query: &HistoryQuery,
+    ) -> Result<Vec<HistoryRecord>, ClientError> {
+        let mut params = Vec::new();
+        if let Some(q) = &query.q
+            && !q.trim().is_empty()
+        {
+            params.push(format!("q={}", url_encode(q)));
+        }
+        if let Some(mode) = &query.mode
+            && !mode.trim().is_empty()
+        {
+            params.push(format!("mode={}", url_encode(mode)));
+        }
+        if let Some(limit) = query.limit {
+            params.push(format!("limit={limit}"));
+        }
+        if let Some(offset) = query.offset {
+            params.push(format!("offset={offset}"));
+        }
+        let path = if params.is_empty() {
+            "/v1/history".to_owned()
+        } else {
+            format!("/v1/history?{}", params.join("&"))
+        };
+        self.get_json(&path).await
+    }
+
+    pub async fn delete_history(&self, id: Uuid) -> Result<(), ClientError> {
+        let _: serde_json::Value = self
+            .send_json::<(), _>(Method::DELETE, &format!("/v1/history/{id}"), None)
+            .await?;
+        Ok(())
+    }
+
+    /// Subscribe to `/v1/events/stream` and forward parsed [`EventEnvelope`] frames to `tx`.
+    pub async fn stream_events(
+        &self,
+        tx: mpsc::UnboundedSender<EventEnvelope>,
+    ) -> Result<(), ClientError> {
+        let mut resp = self
+            .raw_request(
+                Method::GET,
+                "/v1/events/stream",
+                None,
+                Some("text/event-stream"),
+            )
+            .await?;
+        let status = resp.status();
         if !status.is_success() {
-            return Err(ClientError::HttpStatus {
-                status,
-                body: String::from_utf8_lossy(&bytes).into_owned(),
-            });
+            let bytes = resp.into_body().collect().await?.to_bytes();
+            return Err(api_error(status, &bytes));
+        }
+
+        let mut buffer = String::new();
+        while let Some(frame) = resp.body_mut().frame().await {
+            let frame = frame?;
+            if let Some(chunk) = frame.data_ref() {
+                buffer.push_str(&String::from_utf8_lossy(chunk));
+                while let Some(idx) = buffer.find("\n\n") {
+                    let block = buffer[..idx].to_owned();
+                    buffer.drain(..idx + 2);
+                    if let Some(data) = extract_sse_data(&block)
+                        && let Ok(envelope) = serde_json::from_str::<EventEnvelope>(&data)
+                        && tx.send(envelope).is_err()
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn get_json<R: DeserializeOwned>(&self, path: &str) -> Result<R, ClientError> {
+        self.send_json::<(), R>(Method::GET, path, None).await
+    }
+
+    async fn post_json<B: Serialize, R: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<R, ClientError> {
+        self.send_json(Method::POST, path, Some(body)).await
+    }
+
+    async fn post_empty<R: DeserializeOwned>(&self, path: &str) -> Result<R, ClientError> {
+        self.send_json::<(), R>(Method::POST, path, None).await
+    }
+
+    async fn send_json<B: Serialize, R: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&B>,
+    ) -> Result<R, ClientError> {
+        let payload = match body {
+            Some(b) => Some(serde_json::to_vec(b)?),
+            None => None,
+        };
+        let resp = self
+            .raw_request(method, path, payload, Some("application/json"))
+            .await?;
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await?.to_bytes();
+        if !status.is_success() {
+            return Err(api_error(status, &bytes));
         }
         Ok(serde_json::from_slice(&bytes)?)
     }
-}
 
-/// Incremental SSE line decoder for `GET /v1/events/stream`.
-///
-/// Buffers raw bytes until `\n` so multi-byte UTF-8 sequences split across reads
-/// decode cleanly. Ignores `event:`, `id:`, `retry:`, and comment keepalives
-/// because each JSON payload already carries `event_type`.
-#[derive(Debug, Default)]
-pub struct SseDecoder {
-    buf: Vec<u8>,
-    data: String,
-}
-
-impl SseDecoder {
-    /// Feed raw bytes and return any completed [`EventEnvelope`] items.
-    pub fn push(&mut self, chunk: &[u8]) -> Vec<EventEnvelope> {
-        self.buf.extend_from_slice(chunk);
-        let mut events = Vec::new();
-        while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
-            let mut line: Vec<u8> = self.buf.drain(..=pos).collect();
-            line.pop();
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            let line = String::from_utf8_lossy(&line);
-            if line.is_empty() {
-                if !self.data.is_empty() {
-                    if let Ok(event) = serde_json::from_str::<EventEnvelope>(&self.data) {
-                        events.push(event);
-                    }
-                    self.data.clear();
-                }
-            } else if let Some(rest) = line.strip_prefix("data:") {
-                let rest = rest.strip_prefix(' ').unwrap_or(rest);
-                if !self.data.is_empty() {
-                    self.data.push('\n');
-                }
-                self.data.push_str(rest);
-            }
-        }
-        events
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::UnixListener;
-    use voicelayer_testkit::EnvGuard;
-
-    use super::{ClientError, DaemonClient, SseDecoder, resolve_socket_path};
-    use crate::config::default_socket_path;
-    use crate::domain::{DaemonEvent, EventEnvelope};
-
-    #[test]
-    fn resolve_socket_path_honors_env_override() {
-        let mut env = EnvGuard::lock();
-        env.set("VOICELAYER_SOCKET_PATH", "/run/test-vl/daemon.sock");
-        assert_eq!(
-            resolve_socket_path(),
-            PathBuf::from("/run/test-vl/daemon.sock")
-        );
-    }
-
-    #[test]
-    fn resolve_socket_path_falls_back_to_default_when_unset() {
-        let mut env = EnvGuard::lock();
-        env.remove("VOICELAYER_SOCKET_PATH");
-        assert_eq!(resolve_socket_path(), default_socket_path());
-    }
-
-    #[test]
-    fn sse_decoder_reassembles_split_utf8_chunks_and_ignores_keepalives() {
-        let envelope = EventEnvelope::new(DaemonEvent::ComposeJobCreated {
-            title: "你好世界".to_owned(),
-        });
-        let json = serde_json::to_string(&envelope).expect("encode envelope");
-        let wire = format!(": keepalive\nevent: compose_job_created\ndata: {json}\n\n");
-        let bytes = wire.as_bytes();
-        let split = bytes.len() / 2;
-
-        let mut decoder = SseDecoder::default();
-        assert!(decoder.push(&bytes[..split]).is_empty());
-        let events = decoder.push(&bytes[split..]);
-        assert_eq!(events, vec![envelope]);
-    }
-
-    #[tokio::test]
-    async fn daemon_client_returns_http_status_error_on_non_2xx() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let sock = dir.path().join("test.sock");
-        let listener = UnixListener::bind(&sock).expect("bind uds");
-
-        tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
-            let mut req_buf = [0u8; 512];
-            let _ = stream.read(&mut req_buf).await;
-            let reply = b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\n\r\nbusy";
-            let _ = stream.write_all(reply).await;
-        });
-
-        let client = DaemonClient::new(sock);
-        let err = client
-            .get_json::<serde_json::Value>("/v1/health")
+    async fn raw_request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+        accept: Option<&str>,
+    ) -> Result<hyper::Response<hyper::body::Incoming>, ClientError> {
+        let stream = UnixStream::connect(&self.socket_path)
             .await
-            .expect_err("expected HTTP error");
-        assert!(matches!(
-            err,
-            ClientError::HttpStatus { status, body } if status.as_u16() == 503 && body == "busy"
-        ));
+            .map_err(|source| ClientError::Connect {
+                socket_path: self.socket_path.clone(),
+                source,
+            })?;
+        let io = TokioIo::new(stream);
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(io).await?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "localhost");
+        if let Some(accept_hdr) = accept {
+            builder = builder.header("accept", accept_hdr);
+        }
+        let body_bytes = if let Some(payload) = body {
+            builder = builder.header("content-type", "application/json");
+            Bytes::from(payload)
+        } else {
+            Bytes::new()
+        };
+        let req = builder.body(Full::new(body_bytes))?;
+        Ok(sender.send_request(req).await?)
     }
+}
+
+fn api_error(status: StatusCode, bytes: &[u8]) -> ClientError {
+    let detail = serde_json::from_slice::<ProblemDetails>(bytes)
+        .map(|p| format!("{}: {}", p.title, p.detail))
+        .unwrap_or_else(|_| String::from_utf8_lossy(bytes).trim().to_owned());
+    ClientError::Api {
+        status: status.as_u16(),
+        detail,
+    }
+}
+
+fn extract_sse_data(block: &str) -> Option<String> {
+    let mut lines = Vec::new();
+    for line in block.lines() {
+        let line = line.trim_end_matches('\r');
+        if let Some(rest) = line.strip_prefix("data:") {
+            lines.push(rest.trim_start());
+        }
+    }
+    if lines.is_empty() {
+        None
+    } else {
+        Some(lines.join("\n"))
+    }
+}
+
+fn url_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }

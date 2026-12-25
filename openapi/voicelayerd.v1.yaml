@@ -1,799 +1,2572 @@
 openapi: 3.1.0
 info:
-  title: VoiceLayer Local Control API
-  version: 0.2.0
-  description: |
-    Local control API exposed by `voicelayerd` over a Unix domain socket.
+  title: VoiceLayer Local Daemon API
+  description: Local-first voice dictation, structured composition, selection rewrite, model management, and OS host injection API served over a Unix domain socket.
   license:
     name: Apache-2.0
-    identifier: Apache-2.0
-servers:
-  - url: http://localhost
-    description: Logical placeholder; the daemon serves over a local Unix domain socket.
-tags:
-  - name: health
-    description: Daemon, worker, and host capability health checks.
-  - name: providers
-    description: Registered ASR, LLM, TTS, and host adapter catalog.
-  - name: events
-    description: Live Server-Sent Events stream for daemon activity.
-  - name: sessions
-    description: Live dictation session lifecycle and inspection.
-  - name: workflows
-    description: Text composition, rewrite, and translation previews.
-  - name: transcription
-    description: Direct audio file and bounded-clip transcription.
-  - name: injection
-    description: Target-specific text injection planning.
+  version: 0.3.0
 paths:
-  /v1/health:
+  /v1/audio/devices:
     get:
-      operationId: getHealth
-      tags: [health]
-      summary: Read daemon health state.
-      description: Returns the cached health report for the daemon, Python worker, providers, and global hotkey backend.
+      tags:
+      - System
+      operationId: get_audio_devices
       responses:
-        "200":
-          description: Daemon health report.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/HealthResponse"
-  /v1/health/refresh:
-    post:
-      operationId: refreshHealth
-      tags: [health]
-      summary: Probe worker and host capabilities on demand.
-      description: Runs a fresh worker and platform probe and returns the updated daemon health report.
-      responses:
-        "200":
-          description: Freshly probed daemon health report.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/HealthResponse"
-  /v1/providers:
-    get:
-      operationId: listProviders
-      tags: [providers]
-      summary: List supported providers and host adapters.
-      description: Returns the combined catalog of Rust host adapters and Python worker providers.
-      responses:
-        "200":
-          description: Provider descriptors.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [providers]
-                properties:
-                  providers:
-                    type: array
-                    items:
-                      $ref: "#/components/schemas/ProviderDescriptor"
-        "503":
-          $ref: "#/components/responses/Problem"
-  /v1/events/stream:
-    get:
-      operationId: streamEvents
-      tags: [events]
-      summary: Subscribe to daemon events.
-      description: Streams timestamped lifecycle, segmentation, and workflow events as Server-Sent Events.
-      responses:
-        "200":
-          description: Server-Sent Events stream.
-          content:
-            text/event-stream:
-              schema:
-                type: string
-  /v1/sessions:
-    get:
-      operationId: listSessions
-      tags: [sessions]
-      summary: List tracked dictation sessions.
-      description: |
-        Returns the daemon's in-memory session table sorted by `created_at_millis`.
-        Completed and failed sessions remain visible until the daemon restarts so
-        callers can recover a `session_id` after the fact.
-      responses:
-        "200":
-          description: Tracked dictation sessions.
+        '200':
+          description: Available microphone input devices
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/CaptureSession"
-  /v1/sessions/dictation:
-    post:
-      operationId: startLiveDictationSession
-      tags: [sessions]
-      summary: Start a live dictation session.
-      description: Creates a dictation session, opens microphone capture, and starts optional segmented transcription.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/StartDictationRequest"
+                  $ref: '#/components/schemas/AudioDeviceInfo'
+  /v1/config:
+    get:
+      tags:
+      - System
+      operationId: get_config
       responses:
-        "200":
-          description: Dictation session created.
+        '200':
+          description: Current active VoiceLayer configuration
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/CaptureSession"
-        "400":
-          $ref: "#/components/responses/Problem"
-        "500":
-          $ref: "#/components/responses/Problem"
-  /v1/sessions/dictation/stop:
-    post:
-      operationId: stopLiveDictationSession
-      tags: [sessions]
-      summary: Stop a live dictation session and return its transcript.
-      description: Ends audio capture, waits for pending transcription work, and returns the final session result.
+                $ref: '#/components/schemas/VoiceLayerConfig'
+    patch:
+      tags:
+      - System
+      operationId: patch_config
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/StopDictationRequest"
+              $ref: '#/components/schemas/VoiceLayerConfig'
+        required: true
       responses:
-        "200":
-          description: Dictation capture result.
+        '200':
+          description: Updated and hot-reloaded configuration
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DictationCaptureResult"
-        "404":
-          $ref: "#/components/responses/Problem"
-        "500":
-          $ref: "#/components/responses/Problem"
-        "502":
-          $ref: "#/components/responses/Problem"
-        "503":
-          $ref: "#/components/responses/Problem"
-        "504":
-          $ref: "#/components/responses/Problem"
-  /v1/sessions/compose:
+                $ref: '#/components/schemas/VoiceLayerConfig'
+        '400':
+          description: Invalid configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/events/stream:
+    get:
+      tags:
+      - System
+      operationId: get_events_stream
+      responses:
+        '200':
+          description: Server-Sent Events stream of DaemonEvent envelopes
+          content:
+            text/event-stream: {}
+  /v1/health:
+    get:
+      tags:
+      - System
+      operationId: get_health
+      responses:
+        '200':
+          description: Cached daemon health snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /v1/health/refresh:
     post:
-      operationId: createCompositionJob
-      tags: [workflows]
-      summary: Compose structured text from a spoken prompt.
-      description: Sends a composition prompt to the configured LLM provider and returns a preview artifact.
-      requestBody:
+      tags:
+      - System
+      operationId: post_health_refresh
+      responses:
+        '200':
+          description: Fresh daemon health probe
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /v1/history:
+    get:
+      tags:
+      - Knowledge
+      operationId: get_history
+      parameters:
+      - name: q
+        in: query
+        description: FTS5 full-text search query
+        required: false
+        schema:
+          type: string
+      - name: mode
+        in: query
+        description: Optional workflow mode filter
+        required: false
+        schema:
+          type: string
+      - name: limit
+        in: query
+        description: Maximum rows to return (default 50)
+        required: false
+        schema:
+          type: integer
+          format: int32
+          minimum: 0
+      - name: offset
+        in: query
+        description: Pagination offset
+        required: false
+        schema:
+          type: integer
+          format: int32
+          minimum: 0
+      responses:
+        '200':
+          description: Matching transcript & workflow history entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/HistoryRecord'
+  /v1/history/{id}:
+    delete:
+      tags:
+      - Knowledge
+      operationId: delete_history
+      parameters:
+      - name: id
+        in: path
+        description: History record ID
         required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: History entry deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/host/context:
+    get:
+      tags:
+      - Host
+      operationId: get_host_context
+      responses:
+        '200':
+          description: Currently focused desktop application and active selection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FocusedAppContext'
+  /v1/inject/execute:
+    post:
+      tags:
+      - Host
+      operationId: post_inject_execute
+      requestBody:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ComposeRequest"
+              $ref: '#/components/schemas/InjectRequest'
+        required: true
       responses:
-        "200":
-          description: Composition job receipt.
+        '200':
+          description: Host text injection execution receipt
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/CompositionReceipt"
-        "400":
-          $ref: "#/components/responses/Problem"
-        "502":
-          $ref: "#/components/responses/Problem"
-        "503":
-          $ref: "#/components/responses/Problem"
-  /v1/rewrites:
+                $ref: '#/components/schemas/InjectionReceipt'
+        '500':
+          description: Host injection failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/inject/paste-last:
     post:
-      operationId: rewriteText
-      tags: [workflows]
-      summary: Rewrite existing text in a requested style.
-      description: Sends source text and a target rewrite style to the configured LLM provider and returns a preview artifact.
+      tags:
+      - Host
+      operationId: post_inject_paste_last
+      responses:
+        '200':
+          description: Re-injected latest history transcript
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InjectionReceipt'
+        '404':
+          description: No history entries exist yet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/inject/plan:
+    post:
+      tags:
+      - Host
+      operationId: post_inject_plan
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/RewriteRequest"
+              $ref: '#/components/schemas/InjectRequest'
+        required: true
       responses:
-        "200":
-          description: Rewrite job receipt.
+        '200':
+          description: Deterministic dry-run injection plan
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/CompositionReceipt"
-        "400":
-          $ref: "#/components/responses/Problem"
-        "502":
-          $ref: "#/components/responses/Problem"
-        "503":
-          $ref: "#/components/responses/Problem"
-  /v1/translations:
-    post:
-      operationId: translateText
-      tags: [workflows]
-      summary: Translate text to a target language.
-      description: Sends source text and a target language to the configured LLM provider and returns a preview artifact.
-      requestBody:
+                $ref: '#/components/schemas/InjectionPlan'
+  /v1/models:
+    get:
+      tags:
+      - Models
+      operationId: get_models
+      responses:
+        '200':
+          description: Curated local model catalog with installed status
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ModelSpec'
+  /v1/models/{id}:
+    delete:
+      tags:
+      - Models
+      operationId: delete_model
+      parameters:
+      - name: id
+        in: path
+        description: Model identifier to remove
         required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Model deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedResponse'
+        '404':
+          description: Model not installed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/models/{id}/activate:
+    post:
+      tags:
+      - Models
+      operationId: post_model_activate
+      parameters:
+      - name: id
+        in: path
+        description: Installed model identifier
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Activated model specification
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelSpec'
+        '400':
+          description: Model is not installed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/models/{id}/pull:
+    post:
+      tags:
+      - Models
+      operationId: post_model_pull
+      parameters:
+      - name: id
+        in: path
+        description: Catalog model identifier
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Downloaded and verified model metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelSpec'
+        '400':
+          description: Unknown model id
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/presets:
+    get:
+      tags:
+      - Knowledge
+      operationId: get_presets
+      responses:
+        '200':
+          description: Built-in and custom workflow prompt presets
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PromptPreset'
+    post:
+      tags:
+      - Knowledge
+      operationId: post_presets
+      requestBody:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/TranslateRequest"
+              $ref: '#/components/schemas/CreatePresetRequest'
+        required: true
       responses:
-        "200":
-          description: Translation job receipt.
+        '200':
+          description: Created custom preset
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/CompositionReceipt"
-        "400":
-          $ref: "#/components/responses/Problem"
-        "502":
-          $ref: "#/components/responses/Problem"
-        "503":
-          $ref: "#/components/responses/Problem"
+                $ref: '#/components/schemas/PromptPreset'
+        '400':
+          description: Invalid preset
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/presets/{id}:
+    delete:
+      tags:
+      - Knowledge
+      operationId: delete_preset
+      parameters:
+      - name: id
+        in: path
+        description: Custom preset ID
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Custom preset deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedResponse'
+        '404':
+          description: Preset not found or built-in
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/providers:
+    get:
+      tags:
+      - System
+      operationId: get_providers
+      responses:
+        '200':
+          description: Registered ASR and LLM providers
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProvidersResponse'
+  /v1/sessions:
+    get:
+      tags:
+      - Sessions
+      operationId: get_sessions
+      responses:
+        '200':
+          description: Recent and active capture sessions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CaptureSession'
+  /v1/sessions/dictation/start:
+    post:
+      tags:
+      - Sessions
+      operationId: post_dictation_start
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartDictationRequest'
+        required: true
+      responses:
+        '200':
+          description: Dictation capture session started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaptureSession'
+        '503':
+          description: Audio input or ASR provider unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/sessions/dictation/{id}/cancel:
+    post:
+      tags:
+      - Sessions
+      operationId: post_dictation_cancel
+      parameters:
+      - name: id
+        in: path
+        description: Active capture session ID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Cancelled capture session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaptureSession'
+        '404':
+          description: Session not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/sessions/dictation/{id}/stop:
+    post:
+      tags:
+      - Sessions
+      operationId: post_dictation_stop
+      parameters:
+      - name: id
+        in: path
+        description: Active capture session ID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StopDictationRequest'
+        required: true
+      responses:
+        '200':
+          description: Finalized transcript and optional injection receipt
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DictationCaptureResult'
+        '404':
+          description: Session not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/snippets:
+    get:
+      tags:
+      - Knowledge
+      operationId: get_snippets
+      responses:
+        '200':
+          description: Spoken text expansion snippets
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Snippet'
+    post:
+      tags:
+      - Knowledge
+      operationId: post_snippets
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSnippetRequest'
+        required: true
+      responses:
+        '200':
+          description: Created snippet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Snippet'
+        '400':
+          description: Invalid snippet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/snippets/{id}:
+    delete:
+      tags:
+      - Knowledge
+      operationId: delete_snippet
+      parameters:
+      - name: id
+        in: path
+        description: Snippet ID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Snippet deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /v1/transcriptions:
     post:
-      operationId: transcribeAudioFile
-      tags: [transcription]
-      summary: Transcribe a local audio file.
-      description: Dispatches a local audio file path to the configured ASR provider through the Python worker.
+      tags:
+      - Sessions
+      operationId: post_transcriptions
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/TranscribeRequest"
+              $ref: '#/components/schemas/TranscribeRequest'
+        required: true
       responses:
-        "200":
-          description: Transcription result.
+        '200':
+          description: Offline file transcription result
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/TranscriptionResult"
-        "400":
-          $ref: "#/components/responses/Problem"
-        "502":
-          $ref: "#/components/responses/Problem"
-        "503":
-          $ref: "#/components/responses/Problem"
-  /v1/dictation/capture:
+                $ref: '#/components/schemas/TranscriptionResult'
+        '400':
+          description: Invalid audio path or format
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/vocabulary:
+    get:
+      tags:
+      - Knowledge
+      operationId: get_vocabulary
+      responses:
+        '200':
+          description: Personal vocabulary entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/VocabularyEntry'
     post:
-      operationId: captureDictation
-      tags: [transcription]
-      summary: Record a bounded clip and transcribe it.
-      description: Captures microphone audio for a fixed number of seconds, transcribes the clip, and returns the completed session result.
+      tags:
+      - Knowledge
+      operationId: post_vocabulary
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/DictationCaptureRequest"
+              $ref: '#/components/schemas/CreateVocabularyRequest'
+        required: true
       responses:
-        "200":
-          description: Dictation capture result.
+        '200':
+          description: Created vocabulary entry
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/DictationCaptureResult"
-        "400":
-          $ref: "#/components/responses/Problem"
-        "500":
-          $ref: "#/components/responses/Problem"
-        "502":
-          $ref: "#/components/responses/Problem"
-        "503":
-          $ref: "#/components/responses/Problem"
-  /v1/inject:
+                $ref: '#/components/schemas/VocabularyEntry'
+        '400':
+          description: Empty term
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/vocabulary/{id}:
+    delete:
+      tags:
+      - Knowledge
+      operationId: delete_vocabulary
+      parameters:
+      - name: id
+        in: path
+        description: Vocabulary entry ID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Vocabulary entry deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeletedResponse'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/workflows/compose:
     post:
-      operationId: planInjection
-      tags: [injection]
-      summary: Build a target-specific injection plan.
-      description: Formats text locally for the requested target (such as bracketed paste) without sending keystrokes.
+      tags:
+      - Workflows
+      operationId: post_workflow_compose
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/InjectRequest"
+              $ref: '#/components/schemas/ComposeRequest'
+        required: true
       responses:
-        "200":
-          description: Injection plan response.
+        '200':
+          description: Composed preview receipt (or SSE token stream when stream=true)
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/InjectionPlan"
+                $ref: '#/components/schemas/CompositionReceipt'
+        '400':
+          description: Invalid compose request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/workflows/rewrite:
+    post:
+      tags:
+      - Workflows
+      operationId: post_workflow_rewrite
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RewriteRequest'
+        required: true
+      responses:
+        '200':
+          description: Rewritten preview receipt (or SSE token stream when stream=true)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompositionReceipt'
+        '400':
+          description: Invalid rewrite request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/workflows/selection-action:
+    post:
+      tags:
+      - Workflows
+      operationId: post_workflow_selection_action
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SelectionActionRequest'
+        required: true
+      responses:
+        '200':
+          description: Selection rewrite preview & optional in-place replacement
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompositionReceipt'
+        '400':
+          description: Missing selection or instruction
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /v1/workflows/translate:
+    post:
+      tags:
+      - Workflows
+      operationId: post_workflow_translate
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TranslateRequest'
+        required: true
+      responses:
+        '200':
+          description: Translated preview receipt (or SSE token stream when stream=true)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompositionReceipt'
+        '400':
+          description: Invalid translate request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 components:
-  responses:
-    Problem:
-      description: RFC 9457 problem details describing the failure.
-      content:
-        application/problem+json:
-          schema:
-            $ref: "#/components/schemas/ProblemDetails"
   schemas:
-    ProblemDetails:
+    AsrSettings:
       type: object
-      required: [type, title, status, detail]
       properties:
-        type:
+        default_model:
+          type:
+          - string
+          - 'null'
+          description: Active local model id from the model registry (or explicit path).
+          default: null
+        default_provider:
           type: string
-          description: Problem type URN, e.g. `urn:voicelayer:problem:provider_unavailable`.
-        title:
+          description: Active ASR provider id (for example `whisper_server`, `whisper_native`, `onnx_parakeet`, `openai_http`).
+          default: whisper_server
+        language:
+          type:
+          - string
+          - 'null'
+          description: Default BCP-47 language tag (`None` = auto-detect).
+          default: null
+        openai_http:
+          $ref: '#/components/schemas/OpenAiAsrSettings'
+          default:
+            api_key: null
+            endpoint: null
+            model: null
+            timeout_seconds: 120
+        segmentation:
+          $ref: '#/components/schemas/SegmentationMode'
+          default:
+            mode: vad_stream
+        translate_to_english:
+          type: boolean
+          default: false
+        whisper_server:
+          $ref: '#/components/schemas/WhisperServerSettings'
+          default:
+            auto_start: false
+            extra_args: []
+            host: 127.0.0.1
+            model_path: null
+            port: 8188
+            server_bin: null
+            timeout_seconds: 120
+      additionalProperties: false
+    AudioDeviceInfo:
+      type: object
+      description: Enumerated microphone input device.
+      required:
+      - name
+      - is_default
+      properties:
+        channels:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+        is_default:
+          type: boolean
+        name:
           type: string
-        status:
+        sample_rate:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+    AudioSettings:
+      type: object
+      properties:
+        input_device:
+          type:
+          - string
+          - 'null'
+          description: Preferred input device name (`None` = system default microphone).
+          default: null
+        level_fps:
           type: integer
-        detail:
-          type: string
-      description: |
-        Problem type registry:
-        - `urn:voicelayer:problem:bad_request` (400)
-        - `urn:voicelayer:problem:session_not_found` (404)
-        - `urn:voicelayer:problem:recording_failed` (500)
-        - `urn:voicelayer:problem:internal` (500)
-        - `urn:voicelayer:problem:provider_request_failed` (502)
-        - `urn:voicelayer:problem:provider_unavailable` (503)
-        - `urn:voicelayer:problem:worker_unavailable` (503)
-        - `urn:voicelayer:problem:worker_timeout` (504)
-    HealthResponse:
+          format: int32
+          description: Audio level telemetry update rate pushed over SSE (Hz).
+          default: 30
+          minimum: 0
+        max_duration_secs:
+          type: integer
+          format: int32
+          description: Safety upper bound for a single live dictation session in seconds.
+          default: 600
+          minimum: 0
+        pre_roll_ms:
+          type: integer
+          format: int32
+          description: Pre-roll ring buffer in milliseconds to prevent clipping speech onset.
+          default: 300
+          minimum: 0
+      additionalProperties: false
+    CaptureSession:
       type: object
-      required: [status, socket_path, version, worker]
-      properties:
-        status:
-          type: string
-          enum: [ok, degraded]
-        socket_path:
-          type: string
-        version:
-          type: string
-        worker:
-          $ref: "#/components/schemas/WorkerHealthSummary"
-    WorkerHealthSummary:
-      type: object
+      description: Snapshot of a dictation or composition capture session.
       required:
-        - status
-        - command
-        - asr_configured
-        - mimo_configured
-        - qwen3_asr_configured
-        - llm_configured
-        - llm_reachable
-        - global_hotkeys_available
+      - session_id
+      - mode
+      - state
+      - trigger
+      - language_profile
+      - segmentation
+      - created_at_millis
       properties:
-        status:
-          description: Overall worker probe status.
+        completed_at_millis:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          minimum: 0
+        created_at_millis:
+          type: integer
+          format: int64
+          minimum: 0
+        language_profile:
+          $ref: '#/components/schemas/LanguageProfile'
+        mode:
+          $ref: '#/components/schemas/SessionMode'
+        model_id:
+          type:
+          - string
+          - 'null'
+        provider_id:
+          type:
+          - string
+          - 'null'
+        segmentation:
+          $ref: '#/components/schemas/SegmentationMode'
+        session_id:
           type: string
-          enum: [ok, degraded, unavailable]
-        command:
-          description: Worker command line configured for the daemon.
-          type: string
-        asr_configured:
-          description: True when whisper.cpp (server or CLI) is configured and ready.
-          type: boolean
-        asr_binary:
-          description: Resolved whisper-cli or whisper-server binary path when configured.
-          type:
-            - string
-            - "null"
-        asr_model_path:
-          description: Configured ggml whisper model path when present.
-          type:
-            - string
-            - "null"
-        asr_error:
-          description: Validation or reachability error for the whisper.cpp ASR path.
-          type:
-            - string
-            - "null"
-        whisper_mode:
-          description: |
-            Active whisper dispatch mode: `server` (persistent whisper-server over HTTP),
-            `cli` (one-shot whisper-cli subprocess), or `unconfigured`.
-          type:
-            - string
-            - "null"
-        whisper_server_url:
-          description: Base URL of the configured whisper-server endpoint (e.g. `http://127.0.0.1:8188`).
-          type:
-            - string
-            - "null"
-        mimo_configured:
-          description: |
-            True when Xiaomi MiMo-V2.5-ASR model and tokenizer directories exist on disk.
-            Weights are loaded lazily on the first transcription call.
-          type: boolean
-        mimo_model_path:
-          description: Configured model weight directory for MiMo-V2.5-ASR.
-          type:
-            - string
-            - "null"
-        mimo_error:
-          description: Reason MiMo-V2.5-ASR is not ready when `mimo_configured` is `false`.
-          type:
-            - string
-            - "null"
-        qwen3_asr_configured:
-          description: |
-            True when Alibaba Qwen3-ASR-1.7B model directory exists on disk.
-            Weights are loaded lazily on the first transcription call.
-          type: boolean
-        qwen3_asr_model_path:
-          description: Configured model weight directory for Qwen3-ASR-1.7B.
-          type:
-            - string
-            - "null"
-        qwen3_asr_error:
-          description: Reason Qwen3-ASR-1.7B is not ready when `qwen3_asr_configured` is `false`.
-          type:
-            - string
-            - "null"
-        llm_configured:
-          description: True when an OpenAI-compatible LLM endpoint and model are configured.
-          type: boolean
-        llm_model:
-          description: Configured LLM model identifier.
-          type:
-            - string
-            - "null"
-        llm_endpoint:
-          description: Normalized chat completions endpoint URL.
-          type:
-            - string
-            - "null"
-        llm_reachable:
-          description: True when the LLM `/v1/models` health probe succeeded.
-          type: boolean
-        llm_error:
-          description: Configuration or connectivity error for the LLM endpoint.
-          type:
-            - string
-            - "null"
-        global_hotkeys_available:
-          description: |
-            True when the host platform can deliver global hotkeys (XDG GlobalShortcuts
-            portal on Linux, Carbon `RegisterEventHotKey` on macOS).
-          type: boolean
-        global_hotkeys_backend:
-          description: Active hotkey backend (`xdg_portal` on Linux, `global_hotkey` on macOS).
-          type:
-            - string
-            - "null"
-        global_hotkeys_detail:
-          description: Host hotkey probe detail or failure message.
-          type:
-            - string
-            - "null"
-        message:
-          description: Summary diagnostic message for degraded or unavailable states.
-          type:
-            - string
-            - "null"
-    ProviderDescriptor:
+          format: uuid
+        state:
+          $ref: '#/components/schemas/SessionState'
+        trigger:
+          $ref: '#/components/schemas/TriggerKind'
+    ComponentStatus:
+      type: string
+      description: Readiness state of an individual subsystem or provider.
+      enum:
+      - ready
+      - degraded
+      - unconfigured
+      - unavailable
+    ComposeRequest:
       type: object
+      description: Request body for `POST /v1/workflows/compose`.
       required:
-        - id
-        - kind
-        - transport
-        - local
-        - default_enabled
-        - experimental
-        - license
+      - spoken_prompt
       properties:
-        id:
+        archetype:
+          oneOf:
+          - $ref: '#/components/schemas/CompositionArchetype'
+          - type: 'null'
+        output_language:
+          type:
+          - string
+          - 'null'
+        preset_id:
+          type:
+          - string
+          - 'null'
+        spoken_prompt:
           type: string
+        stream:
+          type: boolean
+    CompositionArchetype:
+      type: string
+      description: Preset prompt archetype for `POST /v1/workflows/compose`.
+      enum:
+      - email
+      - cover_letter
+      - daily_report
+      - issue
+      - pull_request_description
+      - prompt
+      - technical_summary
+      - custom
+    CompositionReceipt:
+      type: object
+      description: Response pairing a job identifier with a generated [`PreviewArtifact`].
+      required:
+      - job_id
+      - preview
+      properties:
+        history_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        injection:
+          oneOf:
+          - $ref: '#/components/schemas/InjectionReceipt'
+          - type: 'null'
+        job_id:
+          type: string
+          format: uuid
+        preview:
+          $ref: '#/components/schemas/PreviewArtifact'
+    CreatePresetRequest:
+      type: object
+      description: Request body for `POST /v1/presets`.
+      required:
+      - name
+      - kind
+      - system_prompt
+      properties:
         kind:
           type: string
-          enum: [asr, llm, tts, host_adapter]
-        transport:
+        name:
           type: string
-        local:
-          type: boolean
-        default_enabled:
-          type: boolean
-        experimental:
-          type: boolean
-        license:
+        system_prompt:
           type: string
+    CreateSnippetRequest:
+      type: object
+      description: Request body for `POST /v1/snippets`.
+      required:
+      - trigger_phrase
+      - expansion
+      properties:
+        description:
+          type:
+          - string
+          - 'null'
+        expansion:
+          type: string
+        trigger_phrase:
+          type: string
+    CreateVocabularyRequest:
+      type: object
+      description: Request body for `POST /v1/vocabulary`.
+      required:
+      - term
+      properties:
+        aliases:
+          type: array
+          items:
+            type: string
+        app_scope:
+          type:
+          - string
+          - 'null'
+        boost:
+          type: number
+          format: float
+        term:
+          type: string
+    DaemonEvent:
+      oneOf:
+      - type: object
+        required:
+        - session_id
+        - event_type
+        properties:
+          event_type:
+            type: string
+            enum:
+            - dictation_session_started
+          session_id:
+            type: string
+            format: uuid
+      - type: object
+        description: ~30 Hz real-time microphone energy and 8-band spectrum envelope for HUD/TUI waveforms.
+        required:
+        - session_id
+        - rms
+        - peak_db
+        - bands
+        - speech_active
+        - event_type
+        properties:
+          bands:
+            type: array
+            items:
+              type: number
+              format: float
+          event_type:
+            type: string
+            enum:
+            - audio_level
+          peak_db:
+            type: number
+            format: float
+          rms:
+            type: number
+            format: float
+          session_id:
+            type: string
+            format: uuid
+          speech_active:
+            type: boolean
+      - type: object
+        description: Incremental or finalized ASR transcript chunk.
+        required:
+        - chunk
+        - event_type
+        properties:
+          chunk:
+            $ref: '#/components/schemas/TranscriptChunk'
+          event_type:
+            type: string
+            enum:
+            - transcript_delta
+      - type: object
+        required:
+        - session_id
+        - event_type
+        properties:
+          event_type:
+            type: string
+            enum:
+            - dictation_transcribing
+          session_id:
+            type: string
+            format: uuid
+      - type: object
+        required:
+        - session_id
+        - transcript_chars
+        - text
+        - event_type
+        properties:
+          event_type:
+            type: string
+            enum:
+            - dictation_completed
+          session_id:
+            type: string
+            format: uuid
+          text:
+            type: string
+          transcript_chars:
+            type: integer
+            minimum: 0
+      - type: object
+        required:
+        - session_id
+        - event_type
+        properties:
+          event_type:
+            type: string
+            enum:
+            - dictation_cancelled
+          session_id:
+            type: string
+            format: uuid
+      - type: object
+        required:
+        - session_id
+        - detail
+        - event_type
+        properties:
+          detail:
+            type: string
+          event_type:
+            type: string
+            enum:
+            - dictation_failed
+          session_id:
+            type: string
+            format: uuid
+      - type: object
+        description: Streaming LLM token emitted during compose/rewrite/translate/selection-action.
+        required:
+        - job_id
+        - delta
+        - done
+        - event_type
+        properties:
+          delta:
+            type: string
+          done:
+            type: boolean
+          event_type:
+            type: string
+            enum:
+            - llm_token
+          job_id:
+            type: string
+            format: uuid
+      - type: object
+        required:
+        - job_id
+        - title
+        - event_type
+        properties:
+          event_type:
+            type: string
+            enum:
+            - workflow_completed
+          job_id:
+            type: string
+            format: uuid
+          title:
+            type: string
+      - type: object
+        required:
+        - receipt
+        - event_type
+        properties:
+          event_type:
+            type: string
+            enum:
+            - injection_completed
+          receipt:
+            $ref: '#/components/schemas/InjectionReceipt'
+      - type: object
+        required:
+        - model_id
+        - downloaded_bytes
+        - stage
+        - event_type
+        properties:
+          downloaded_bytes:
+            type: integer
+            format: int64
+            minimum: 0
+          event_type:
+            type: string
+            enum:
+            - model_download_progress
+          model_id:
+            type: string
+          stage:
+            type: string
+          total_bytes:
+            type:
+            - integer
+            - 'null'
+            format: int64
+            minimum: 0
+      - type: object
+        required:
+        - event_type
+        properties:
+          event_type:
+            type: string
+            enum:
+            - config_updated
+      - type: object
+        description: Synthesized when an SSE subscriber lags behind the broadcast channel.
+        required:
+        - count
+        - event_type
+        properties:
+          count:
+            type: integer
+            format: int64
+            minimum: 0
+          event_type:
+            type: string
+            enum:
+            - events_lost
+      description: Daemon event payload. The `event_type` tag matches the SSE `event:` field.
+    DaemonSettings:
+      type: object
+      properties:
+        data_dir:
+          type:
+          - string
+          - 'null'
+          default: null
+        log_level:
+          type: string
+          default: info
+        models_dir:
+          type:
+          - string
+          - 'null'
+          default: null
+        socket_path:
+          type:
+          - string
+          - 'null'
+          default: null
+      additionalProperties: false
+    DeletedResponse:
+      type: object
+      description: Wrapper returned by deletion endpoints.
+      required:
+      - deleted
+      - id
+      properties:
+        deleted:
+          type: boolean
+        id:
+          type: string
+    DictationCaptureResult:
+      type: object
+      description: Terminal result returned when stopping a live dictation session.
+      required:
+      - session
+      - transcription
+      properties:
+        audio_file:
+          type:
+          - string
+          - 'null'
+        history_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        injection:
+          oneOf:
+          - $ref: '#/components/schemas/InjectionReceipt'
+          - type: 'null'
+        session:
+          $ref: '#/components/schemas/CaptureSession'
+        transcription:
+          $ref: '#/components/schemas/TranscriptionResult'
+    EventEnvelope:
+      allOf:
+      - $ref: '#/components/schemas/DaemonEvent'
+      - type: object
+        required:
+        - created_at_millis
+        properties:
+          created_at_millis:
+            type: integer
+            format: int64
+            minimum: 0
+      description: Timestamped wrapper around a [`DaemonEvent`] emitted on the SSE stream.
+    FocusedAppContext:
+      type: object
+      description: Snapshot of the currently focused desktop application and active selection.
+      required:
+      - is_terminal
+      - editable
+      properties:
+        app_id:
+          type:
+          - string
+          - 'null'
+        app_name:
+          type:
+          - string
+          - 'null'
+        editable:
+          type: boolean
+        is_terminal:
+          type: boolean
+        selected_text:
+          type:
+          - string
+          - 'null'
+        window_title:
+          type:
+          - string
+          - 'null'
+    HardwareProfile:
+      type: object
+      description: Detected host CPU/GPU hardware accelerators used for model recommendations.
+      required:
+      - os
+      - arch
+      - cpu_cores
+      - accelerators
+      - recommended_asr_engine
+      - recommended_asr_model
+      properties:
+        accelerators:
+          type: array
+          items:
+            type: string
+        arch:
+          type: string
+        cpu_cores:
+          type: integer
+          minimum: 0
+        os:
+          type: string
+        recommended_asr_engine:
+          type: string
+        recommended_asr_model:
+          type: string
+    HealthResponse:
+      type: object
+      description: Top-level response returned by `GET /v1/health` and `POST /v1/health/refresh`.
+      required:
+      - status
+      - version
+      - socket_path
+      - data_dir
+      - audio_input_available
+      - hardware
+      - host
+      - providers
+      properties:
+        audio_input_available:
+          type: boolean
+        data_dir:
+          type: string
+        hardware:
+          $ref: '#/components/schemas/HardwareProfile'
+        host:
+          $ref: '#/components/schemas/HostCapabilities'
+        providers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProviderHealth'
+        socket_path:
+          type: string
+        status:
+          $ref: '#/components/schemas/ComponentStatus'
+        version:
+          type: string
+    HistoryQuery:
+      type: object
+      description: Query parameters for `GET /v1/history`.
+      properties:
+        limit:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+        mode:
+          type:
+          - string
+          - 'null'
+        offset:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+        q:
+          type:
+          - string
+          - 'null'
+    HistoryRecord:
+      type: object
+      description: Persisted dictation or workflow history record stored in SQLite + FTS5.
+      required:
+      - id
+      - session_id
+      - mode
+      - raw_text
+      - final_text
+      - duration_ms
+      - created_at_millis
+      properties:
+        audio_path:
+          type:
+          - string
+          - 'null'
+        created_at_millis:
+          type: integer
+          format: int64
+          minimum: 0
+        duration_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        final_text:
+          type: string
+        id:
+          type: string
+          format: uuid
+        language:
+          type:
+          - string
+          - 'null'
+        mode:
+          type: string
+        model_id:
+          type:
+          - string
+          - 'null'
+        provider_id:
+          type:
+          - string
+          - 'null'
+        raw_text:
+          type: string
+        session_id:
+          type: string
+          format: uuid
+        target_app:
+          type:
+          - string
+          - 'null'
+    HostCapabilities:
+      type: object
+      description: OS host integration capability and permission diagnostics.
+      required:
+      - platform
+      - session_type
+      - atspi_available
+      - portal_global_shortcuts
+      - portal_remote_desktop
+      - macos_accessibility_granted
+      - macos_input_monitoring_granted
+      - clipboard_available
+      - preferred_injection
+      properties:
+        atspi_available:
+          type: boolean
+        clipboard_available:
+          type: boolean
+        macos_accessibility_granted:
+          type: boolean
+        macos_input_monitoring_granted:
+          type: boolean
+        notes:
+          type: array
+          items:
+            type: string
+        platform:
+          type: string
+        portal_global_shortcuts:
+          type: boolean
+        portal_remote_desktop:
+          type: boolean
+        preferred_injection:
+          type: string
+        session_type:
+          type: string
+    HotkeySettings:
+      type: object
+      properties:
+        paste_last:
+          type: string
+          default: Super+Shift+L
+        push_to_talk:
+          type: string
+          default: Alt+Space
+        quick_action:
+          type: string
+          default: Super+Shift+V
+        toggle_dictation:
+          type: string
+          default: F9
+      additionalProperties: false
+    InjectRequest:
+      type: object
+      description: Request body for `POST /v1/inject/plan` and `POST /v1/inject/execute`.
+      required:
+      - text
+      properties:
+        auto_submit:
+          type: boolean
+          description: Never submit commands automatically unless explicitly requested.
+        restore_clipboard:
+          type:
+          - boolean
+          - 'null'
+          description: Override whether the previous clipboard contents are restored after paste.
+        target:
+          $ref: '#/components/schemas/InjectTarget'
+        target_id:
+          type:
+          - string
+          - 'null'
+          description: Explicit terminal target selector (tmux pane id, WezTerm pane id, or Kitty match).
+        text:
+          type: string
+    InjectTarget:
+      type: string
+      description: Destination host surface requested for text injection.
+      enum:
+      - auto
+      - gui_accessible
+      - gui_clipboard
+      - clipboard_only
+      - terminal_bracketed_paste
+      - terminal_tmux
+      - terminal_wezterm
+      - terminal_kitty_remote
+    InjectionMethod:
+      type: string
+      description: Concrete transport mechanism that actually delivered an injection.
+      enum:
+      - atspi_editable_text
+      - wayland_libei_clipboard_paste
+      - wayland_wtype
+      - linux_ydotool_clipboard_paste
+      - macos_ax_direct
+      - macos_pasteboard_cg_event
+      - terminal_tmux
+      - terminal_wezterm
+      - terminal_kitty
+      - clipboard_only
+      - dry_run_plan
+    InjectionPlan:
+      type: object
+      description: Formatted payload ready to hand to a host injection adapter.
+      required:
+      - target
+      - payload
+      - auto_submit
+      - restore_clipboard
+      properties:
+        auto_submit:
+          type: boolean
+        payload:
+          type: string
+        restore_clipboard:
+          type: boolean
+        target:
+          $ref: '#/components/schemas/InjectTarget'
+        target_id:
+          type:
+          - string
+          - 'null'
+    InjectionReceipt:
+      type: object
+      description: Receipt emitted after executing a host text injection.
+      required:
+      - delivered
+      - method
+      - target
+      - chars_injected
+      - clipboard_restored
+      - elapsed_ms
+      properties:
+        chars_injected:
+          type: integer
+          minimum: 0
+        clipboard_restored:
+          type: boolean
+        delivered:
+          type: boolean
+        detail:
+          type:
+          - string
+          - 'null'
+        elapsed_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        focused_app:
+          type:
+          - string
+          - 'null'
+        method:
+          $ref: '#/components/schemas/InjectionMethod'
+        target:
+          $ref: '#/components/schemas/InjectTarget'
+    InjectionSettings:
+      type: object
+      properties:
+        auto_inject_on_stop:
+          type: boolean
+          default: true
+        auto_submit:
+          type: boolean
+          default: false
+        default_target:
+          $ref: '#/components/schemas/InjectTarget'
+          default: auto
+        restore_clipboard:
+          type: boolean
+          default: true
+        restore_delay_ms:
+          type: integer
+          format: int64
+          default: 180
+          minimum: 0
+      additionalProperties: false
     LanguageProfile:
       type: object
-      required: [strategy, input_languages]
+      description: Language preferences attached to a [`CaptureSession`].
+      required:
+      - strategy
+      - input_languages
       properties:
-        strategy:
-          type: string
-          enum: [auto_detect, locked, follow_previous, bilingual]
         input_languages:
           type: array
           items:
             type: string
         output_language:
           type:
-            - string
-            - "null"
-    StartDictationRequest:
+          - string
+          - 'null'
+        strategy:
+          $ref: '#/components/schemas/LanguageStrategy'
+    LanguageStrategy:
+      type: string
+      description: Language selection strategy applied during transcription.
+      enum:
+      - auto_detect
+      - locked
+      - bilingual
+    LlmSettings:
       type: object
-      required: [trigger]
       properties:
-        trigger:
-          type: string
-          enum: [push_to_talk, toggle, cli, tui, tray_button]
-        language_profile:
-          $ref: "#/components/schemas/LanguageProfile"
-        translate_to_english:
-          type: boolean
-        keep_audio:
-          type: boolean
-        segmentation:
-          $ref: "#/components/schemas/SegmentationMode"
-        provider_id:
-          description: |
-            Optional ASR provider used for every transcription emitted by this session
-            (one-shot stop, fixed-window segments, and VAD-gated speech units).
-            Omit to use the configured whisper.cpp chain (`whisper-server` preferred,
-            `whisper-cli` fallback). Unknown IDs fail with `provider_unavailable`.
+        api_key:
           type:
-            - string
-            - "null"
-          enum:
-            - whisper_cpp
-            - mimo_v2_5_asr
-            - qwen3_asr_1_7b
-            - null
-    SegmentationMode:
-      description: |
-        Controls how audio capture is partitioned during a live dictation session.
-        Defaults to `one_shot`, which transcribes the full capture on stop.
-        `fixed` slices the capture buffer every `segment_secs` seconds and transcribes
-        each chunk in the background. `vad_gated` slices probes every `probe_secs`
-        seconds, classifies them via `segment_probe` (Silero VAD), accumulates speech
-        probes, and flushes to `transcribe` after `silence_gap_probes` consecutive
-        silent probes or when buffered audio reaches `max_segment_secs`.
-      oneOf:
-        - type: object
-          required: [mode]
-          properties:
-            mode:
-              type: string
-              enum: [one_shot]
-        - type: object
-          required: [mode, segment_secs]
-          properties:
-            mode:
-              type: string
-              enum: [fixed]
-            segment_secs:
-              type: integer
-              minimum: 1
-              description: Duration of each captured segment in whole seconds.
-        - type: object
-          required: [mode, probe_secs, max_segment_secs]
-          properties:
-            mode:
-              type: string
-              enum: [vad_gated]
-            probe_secs:
-              type: integer
-              minimum: 1
-              description: Duration of each VAD classification probe in whole seconds.
-            max_segment_secs:
-              type: integer
-              minimum: 1
-              description: Maximum buffered speech duration before forcing a flush, in whole seconds.
-            silence_gap_probes:
-              type: integer
-              minimum: 0
-              default: 1
-              description: Consecutive silent probes required to flush pending speech.
-    StopDictationRequest:
-      type: object
-      required: [session_id]
-      properties:
-        session_id:
-          type: string
-          format: uuid
-    DictationCaptureRequest:
-      type: object
-      required: [trigger, duration_seconds]
-      properties:
-        trigger:
-          type: string
-          enum: [push_to_talk, toggle, cli, tui, tray_button]
-        language_profile:
-          $ref: "#/components/schemas/LanguageProfile"
-        duration_seconds:
-          type: integer
-          minimum: 1
-        translate_to_english:
+          - string
+          - 'null'
+          default: null
+        auto_start:
           type: boolean
-        keep_audio:
-          type: boolean
-        provider_id:
-          description: |
-            Optional ASR provider for this capture. Defaults to the configured
-            whisper.cpp chain when omitted; unknown IDs fail with `provider_unavailable`.
+          default: false
+        endpoint:
           type:
-            - string
-            - "null"
-          enum:
-            - whisper_cpp
-            - mimo_v2_5_asr
-            - qwen3_asr_1_7b
-            - null
-    CaptureSession:
-      type: object
-      required:
-        - session_id
-        - mode
-        - state
-        - trigger
-        - language_profile
-        - created_at_millis
-      properties:
-        session_id:
-          type: string
-          format: uuid
-        mode:
-          type: string
-          enum: [dictation, compose, rewrite, translate]
-        state:
-          type: string
-          enum: [idle, listening, transcribing, previewing, awaiting_confirmation, completed, failed]
-        trigger:
-          type: string
-          enum: [push_to_talk, toggle, cli, tui, tray_button]
-        language_profile:
-          $ref: "#/components/schemas/LanguageProfile"
-        created_at_millis:
+          - string
+          - 'null'
+          default: null
+        hf_repo:
+          type:
+          - string
+          - 'null'
+          default: null
+        model:
+          type:
+          - string
+          - 'null'
+          default: null
+        model_path:
+          type:
+          - string
+          - 'null'
+          default: null
+        server_args:
+          type: array
+          items:
+            type: string
+          default: []
+        server_bin:
+          type:
+          - string
+          - 'null'
+          default: null
+        stream:
+          type: boolean
+          default: true
+        temperature:
+          type: number
+          format: float
+          default: 0.20000000298023224
+        timeout_seconds:
           type: integer
           format: int64
-    ComposeRequest:
+          default: 60
+          minimum: 0
+      additionalProperties: false
+    ModelInstallState:
+      type: string
+      description: Installation state for a cataloged local model.
+      enum:
+      - available
+      - downloading
+      - installed
+      - active
+      - failed
+    ModelKind:
+      type: string
+      description: Category of downloadable local model.
+      enum:
+      - asr
+      - vad
+      - llm
+    ModelSpec:
       type: object
-      required: [spoken_prompt]
+      description: Curated local model catalog entry with checksum and hardware recommendations.
+      required:
+      - id
+      - display_name
+      - kind
+      - engine
+      - description
+      - languages
+      - size_bytes
+      - download_url
+      - sha256
+      - filename
+      - license
+      - recommended
+      - state
       properties:
-        spoken_prompt:
+        description:
           type: string
-        archetype:
+        display_name:
           type: string
-          enum:
-            - email
-            - cover_letter
-            - daily_report
-            - issue
-            - pull_request_description
-            - prompt
-            - technical_summary
-            - custom
-        output_language:
+        download_url:
+          type: string
+        engine:
+          type: string
+        filename:
+          type: string
+        id:
+          type: string
+        kind:
+          $ref: '#/components/schemas/ModelKind'
+        languages:
+          type: array
+          items:
+            type: string
+        license:
+          type: string
+        local_path:
           type:
-            - string
-            - "null"
-    RewriteRequest:
-      type: object
-      required: [source_text, style]
-      properties:
-        source_text:
-          type: string
-        style:
-          type: string
-          enum: [more_formal, shorter, politer, more_technical, translate]
-        output_language:
-          type:
-            - string
-            - "null"
-    TranslateRequest:
-      type: object
-      required: [source_text, target_language]
-      properties:
-        source_text:
-          type: string
-        target_language:
-          type: string
-    TranscribeRequest:
-      type: object
-      required: [audio_file]
-      properties:
-        audio_file:
-          type: string
-        language:
-          type:
-            - string
-            - "null"
-        translate_to_english:
+          - string
+          - 'null'
+        recommended:
           type: boolean
-        provider_id:
-          description: |
-            Optional ASR provider identifier. Defaults to the configured whisper.cpp chain
-            (`whisper-server` preferred, `whisper-cli` fallback). Unknown IDs fail with
-            `provider_unavailable` rather than falling back to whisper.
+        sha256:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+          minimum: 0
+        state:
+          $ref: '#/components/schemas/ModelInstallState'
+    OpenAiAsrSettings:
+      type: object
+      properties:
+        api_key:
           type:
-            - string
-            - "null"
-          enum:
-            - whisper_cpp
-            - mimo_v2_5_asr
-            - qwen3_asr_1_7b
-            - null
+          - string
+          - 'null'
+          default: null
+        endpoint:
+          type:
+          - string
+          - 'null'
+          default: null
+        model:
+          type:
+          - string
+          - 'null'
+          default: null
+        timeout_seconds:
+          type: integer
+          format: int64
+          default: 120
+          minimum: 0
+      additionalProperties: false
     PreviewArtifact:
       type: object
-      required: [artifact_id, status, title, notes]
+      description: Generated text preview returned before or alongside host injection.
+      required:
+      - artifact_id
+      - status
+      - title
       properties:
         artifact_id:
           type: string
           format: uuid
-        status:
-          type: string
-          enum: [ready, needs_provider, rejected]
-        title:
-          type: string
         generated_text:
           type:
-            - string
-            - "null"
+          - string
+          - 'null'
+        model:
+          type:
+          - string
+          - 'null'
         notes:
           type: array
           items:
             type: string
-    CompositionReceipt:
+        source_text:
+          type:
+          - string
+          - 'null'
+        status:
+          $ref: '#/components/schemas/PreviewStatus'
+        title:
+          type: string
+    PreviewStatus:
+      type: string
+      description: Availability status of a [`PreviewArtifact`].
+      enum:
+      - ready
+      - streaming
+      - needs_provider
+      - rejected
+    ProblemDetails:
       type: object
-      required: [job_id, preview]
+      description: RFC 9457 problem details returned on non-2xx daemon responses.
+      required:
+      - type
+      - title
+      - status
+      - detail
       properties:
+        detail:
+          type: string
+        status:
+          type: integer
+          format: int32
+          minimum: 0
+        title:
+          type: string
+        type:
+          type: string
+    PromptPreset:
+      type: object
+      description: Reusable system prompt template for compose, rewrite, or translate workflows.
+      required:
+      - id
+      - name
+      - kind
+      - system_prompt
+      - is_builtin
+      - created_at_millis
+      properties:
+        created_at_millis:
+          type: integer
+          format: int64
+          minimum: 0
+        id:
+          type: string
+        is_builtin:
+          type: boolean
+        kind:
+          type: string
+        name:
+          type: string
+        system_prompt:
+          type: string
+    ProviderCapabilities:
+      type: object
+      description: Runtime capability flags advertised by a provider.
+      properties:
+        accelerators:
+          type: array
+          items:
+            type: string
+        initial_prompt_bias:
+          type: boolean
+        streaming_input:
+          type: boolean
+        streaming_output:
+          type: boolean
+        translate_to_english:
+          type: boolean
+        word_timestamps:
+          type: boolean
+    ProviderDescriptor:
+      type: object
+      description: Catalog entry returned by `GET /v1/providers`.
+      required:
+      - id
+      - display_name
+      - kind
+      - engine
+      - local
+      - available
+      - capabilities
+      - license
+      properties:
+        available:
+          type: boolean
+          description: '`true` when usable right now without extra setup.'
+        capabilities:
+          $ref: '#/components/schemas/ProviderCapabilities'
+        detail:
+          type:
+          - string
+          - 'null'
+        display_name:
+          type: string
+        engine:
+          type: string
+          description: Underlying engine family (for example `whisper_server`, `whisper_native`, `onnx_parakeet`, `openai_http`).
+        id:
+          type: string
+        kind:
+          $ref: '#/components/schemas/ProviderKind'
+        license:
+          type: string
+          description: SPDX license identifier, or `system` / `user_supplied`.
+        local:
+          type: boolean
+          description: '`true` when execution stays on the local host.'
+    ProviderHealth:
+      type: object
+      description: Generic health report for any registered ASR, LLM, or VAD provider.
+      required:
+      - id
+      - kind
+      - status
+      properties:
+        active_model:
+          type:
+          - string
+          - 'null'
+        detail:
+          type:
+          - string
+          - 'null'
+        endpoint:
+          type:
+          - string
+          - 'null'
+        id:
+          type: string
+        kind:
+          $ref: '#/components/schemas/ProviderKind'
+        status:
+          $ref: '#/components/schemas/ComponentStatus'
+    ProviderKind:
+      type: string
+      description: Capability category served by a provider.
+      enum:
+      - asr
+      - llm
+      - vad
+      - host_adapter
+    ProvidersResponse:
+      type: object
+      description: Wrapper returned by `GET /v1/providers`.
+      required:
+      - providers
+      properties:
+        providers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProviderDescriptor'
+    RewriteRequest:
+      type: object
+      description: Request body for `POST /v1/workflows/rewrite`.
+      required:
+      - source_text
+      - style
+      properties:
+        instruction:
+          type:
+          - string
+          - 'null'
+        output_language:
+          type:
+          - string
+          - 'null'
+        preset_id:
+          type:
+          - string
+          - 'null'
+        source_text:
+          type: string
+        stream:
+          type: boolean
+        style:
+          $ref: '#/components/schemas/RewriteStyle'
+    RewriteStyle:
+      type: string
+      description: Target transformation style for `POST /v1/workflows/rewrite`.
+      enum:
+      - more_formal
+      - shorter
+      - politer
+      - more_technical
+      - fix_grammar
+      - translate
+      - custom
+    SegmentationMode:
+      oneOf:
+      - type: object
+        description: Capture continuously until stopped, run VAD trim, and transcribe once.
+        required:
+        - mode
+        properties:
+          mode:
+            type: string
+            enum:
+            - one_shot
+      - type: object
+        description: Real-time 32ms frame-level VAD segments speech units and transcribes concurrently.
+        required:
+        - mode
+        properties:
+          mode:
+            type: string
+            enum:
+            - vad_stream
+      - type: object
+        description: Fixed-duration sliding chunks transcribed concurrently while recording continues.
+        required:
+        - mode
+        properties:
+          mode:
+            type: string
+            enum:
+            - fixed
+          segment_secs:
+            type: integer
+            format: int32
+            minimum: 0
+      description: How live dictation partitions continuous microphone audio.
+    SelectionActionRequest:
+      type: object
+      description: |-
+        Request body for `POST /v1/workflows/selection-action`.
+
+        Reads the currently selected text from the focused host application (or uses
+        `source_text` when explicitly provided), transforms it with the configured LLM
+        according to `instruction`, and optionally replaces the selection in place.
+      required:
+      - instruction
+      properties:
+        auto_inject:
+          type: boolean
+        instruction:
+          type: string
+        output_language:
+          type:
+          - string
+          - 'null'
+        source_text:
+          type:
+          - string
+          - 'null'
+        stream:
+          type: boolean
+        target:
+          oneOf:
+          - $ref: '#/components/schemas/InjectTarget'
+          - type: 'null'
+    SessionMode:
+      type: string
+      description: Workflow mode executed by a [`CaptureSession`].
+      enum:
+      - dictation
+      - compose
+      - rewrite
+      - translate
+    SessionState:
+      type: string
+      description: Lifecycle state of a [`CaptureSession`].
+      enum:
+      - idle
+      - listening
+      - transcribing
+      - previewing
+      - awaiting_confirmation
+      - completed
+      - cancelled
+      - failed
+    Snippet:
+      type: object
+      description: Spoken trigger phrase expanded into structured boilerplate text.
+      required:
+      - id
+      - trigger_phrase
+      - expansion
+      - created_at_millis
+      properties:
+        created_at_millis:
+          type: integer
+          format: int64
+          minimum: 0
+        description:
+          type:
+          - string
+          - 'null'
+        enabled:
+          type: boolean
+        expansion:
+          type: string
+        id:
+          type: string
+          format: uuid
+        trigger_phrase:
+          type: string
+    StartDictationRequest:
+      type: object
+      description: Request body for `POST /v1/sessions/dictation/start`.
+      properties:
+        auto_inject:
+          type: boolean
+        input_device:
+          type:
+          - string
+          - 'null'
+        keep_audio:
+          type: boolean
+        language_profile:
+          oneOf:
+          - $ref: '#/components/schemas/LanguageProfile'
+          - type: 'null'
+        model_id:
+          type:
+          - string
+          - 'null'
+        provider_id:
+          type:
+          - string
+          - 'null'
+        segmentation:
+          $ref: '#/components/schemas/SegmentationMode'
+        translate_to_english:
+          type: boolean
+        trigger:
+          $ref: '#/components/schemas/TriggerKind'
+    StopAction:
+      type: string
+      description: Action taken when `vl dictate ptt` finishes a capture.
+      enum:
+      - inject
+      - copy
+      - save
+      - none
+    StopDictationRequest:
+      type: object
+      description: Optional body for `POST /v1/sessions/dictation/{id}/stop`.
+      properties:
+        auto_inject:
+          type:
+          - boolean
+          - 'null'
+    TerminalSettings:
+      type: object
+      properties:
+        copy_on_stop:
+          type: boolean
+          default: false
+        default_stop_action:
+          $ref: '#/components/schemas/StopAction'
+          default: inject
+        kitty_match:
+          type:
+          - string
+          - 'null'
+          default: null
+        ptt_key:
+          type: string
+          default: space
+        restore_clipboard_on_exit:
+          type: boolean
+          default: true
+        save_dir:
+          type:
+          - string
+          - 'null'
+          default: null
+        tmux_target_pane:
+          type:
+          - string
+          - 'null'
+          default: null
+        wezterm_target_pane_id:
+          type:
+          - string
+          - 'null'
+          default: null
+      additionalProperties: false
+    TranscribeRequest:
+      type: object
+      description: Request body for `POST /v1/transcriptions`.
+      required:
+      - audio_file
+      properties:
+        apply_postprocess:
+          type:
+          - boolean
+          - 'null'
+        audio_file:
+          type: string
+        language:
+          type:
+          - string
+          - 'null'
+        model_id:
+          type:
+          - string
+          - 'null'
+        provider_id:
+          type:
+          - string
+          - 'null'
+        translate_to_english:
+          type: boolean
+    TranscriptChunk:
+      type: object
+      description: Single emitted ASR segment associated with a session.
+      required:
+      - session_id
+      - segment_index
+      - text
+      - is_final
+      properties:
+        end_ms:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          minimum: 0
+        is_final:
+          type: boolean
+        language:
+          type:
+          - string
+          - 'null'
+        segment_index:
+          type: integer
+          format: int32
+          minimum: 0
+        session_id:
+          type: string
+          format: uuid
+        start_ms:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          minimum: 0
+        text:
+          type: string
+    TranscriptionResult:
+      type: object
+      description: Normalized transcription output from an ASR provider.
+      required:
+      - text
+      properties:
+        detected_language:
+          type:
+          - string
+          - 'null'
+        duration_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        model_id:
+          type:
+          - string
+          - 'null'
+        notes:
+          type: array
+          items:
+            type: string
+        provider_id:
+          type:
+          - string
+          - 'null'
+        raw_text:
+          type:
+          - string
+          - 'null'
+        text:
+          type: string
+    TranslateRequest:
+      type: object
+      description: Request body for `POST /v1/workflows/translate`.
+      required:
+      - source_text
+      - target_language
+      properties:
+        preserve_formatting:
+          type: boolean
+        source_text:
+          type: string
+        stream:
+          type: boolean
+        target_language:
+          type: string
+    TriggerKind:
+      type: string
+      description: Entry point that initiated a [`CaptureSession`].
+      enum:
+      - push_to_talk
+      - toggle
+      - cli
+      - tui
+      - tray_button
+      - desktop_ui
+      - quick_action
+    UiSettings:
+      type: object
+      properties:
+        default_output_language:
+          type:
+          - string
+          - 'null'
+          default: null
+        hud_position:
+          type: string
+          description: '`top_center` | `bottom_center` | `top_right`'
+          default: top_center
+        launch_at_login:
+          type: boolean
+          default: false
+        reduce_motion:
+          type: boolean
+          default: false
+        show_hud_waveform:
+          type: boolean
+          default: true
+        start_minimized:
+          type: boolean
+          default: false
+        theme:
+          type: string
+          description: '`system` | `dark` | `light`'
+          default: dark
+      additionalProperties: false
+    VadEngineKind:
+      type: string
+      description: VAD backend selection.
+      enum:
+      - auto
+      - silero_onnx
+      - energy
+      - disabled
+    VadSettings:
+      type: object
+      properties:
+        engine:
+          $ref: '#/components/schemas/VadEngineKind'
+          default: auto
+        max_utterance_secs:
+          type: integer
+          format: int32
+          default: 25
+          minimum: 0
+        min_silence_ms:
+          type: integer
+          format: int32
+          default: 550
+          minimum: 0
+        min_speech_ms:
+          type: integer
+          format: int32
+          default: 250
+          minimum: 0
+        model_path:
+          type:
+          - string
+          - 'null'
+          default: null
+        speech_pad_ms:
+          type: integer
+          format: int32
+          default: 120
+          minimum: 0
+        threshold:
+          type: number
+          format: float
+          default: 0.5
+      additionalProperties: false
+    VocabularyEntry:
+      type: object
+      description: Personal vocabulary entry used for ASR prompt biasing and post-processing normalization.
+      required:
+      - id
+      - term
+      - created_at_millis
+      properties:
+        aliases:
+          type: array
+          items:
+            type: string
+        app_scope:
+          type:
+          - string
+          - 'null'
+        boost:
+          type: number
+          format: float
+        created_at_millis:
+          type: integer
+          format: int64
+          minimum: 0
+        enabled:
+          type: boolean
+        id:
+          type: string
+          format: uuid
+        term:
+          type: string
+    VoiceLayerConfig:
+      type: object
+      description: Unified root configuration shared across `voicelayerd`, `vl`, and `vl-desktop`.
+      properties:
+        asr:
+          $ref: '#/components/schemas/AsrSettings'
+          default:
+            default_model: null
+            default_provider: whisper_server
+            language: null
+            openai_http:
+              api_key: null
+              endpoint: null
+              model: null
+              timeout_seconds: 120
+            segmentation:
+              mode: vad_stream
+            translate_to_english: false
+            whisper_server:
+              auto_start: false
+              extra_args: []
+              host: 127.0.0.1
+              model_path: null
+              port: 8188
+              server_bin: null
+              timeout_seconds: 120
+        audio:
+          $ref: '#/components/schemas/AudioSettings'
+          default:
+            input_device: null
+            level_fps: 30
+            max_duration_secs: 600
+            pre_roll_ms: 300
+        daemon:
+          $ref: '#/components/schemas/DaemonSettings'
+          default:
+            data_dir: null
+            log_level: info
+            models_dir: null
+            socket_path: null
+        hotkeys:
+          $ref: '#/components/schemas/HotkeySettings'
+          default:
+            paste_last: Super+Shift+L
+            push_to_talk: Alt+Space
+            quick_action: Super+Shift+V
+            toggle_dictation: F9
+        injection:
+          $ref: '#/components/schemas/InjectionSettings'
+          default:
+            auto_inject_on_stop: true
+            auto_submit: false
+            default_target: auto
+            restore_clipboard: true
+            restore_delay_ms: 180
+        llm:
+          $ref: '#/components/schemas/LlmSettings'
+          default:
+            api_key: null
+            auto_start: false
+            endpoint: null
+            hf_repo: null
+            model: null
+            model_path: null
+            server_args: []
+            server_bin: null
+            stream: true
+            temperature: 0.20000000298023224
+            timeout_seconds: 60
+        terminal:
+          $ref: '#/components/schemas/TerminalSettings'
+          default:
+            copy_on_stop: false
+            default_stop_action: inject
+            kitty_match: null
+            ptt_key: space
+            restore_clipboard_on_exit: true
+            save_dir: null
+            tmux_target_pane: null
+            wezterm_target_pane_id: null
+        ui:
+          $ref: '#/components/schemas/UiSettings'
+          default:
+            default_output_language: null
+            hud_position: top_center
+            launch_at_login: false
+            reduce_motion: false
+            show_hud_waveform: true
+            start_minimized: false
+            theme: dark
+        vad:
+          $ref: '#/components/schemas/VadSettings'
+          default:
+            engine: auto
+            max_utterance_secs: 25
+            min_silence_ms: 550
+            min_speech_ms: 250
+            model_path: null
+            speech_pad_ms: 120
+            threshold: 0.5
+      additionalProperties: false
+    WhisperServerSettings:
+      type: object
+      properties:
+        auto_start:
+          type: boolean
+          default: false
+        extra_args:
+          type: array
+          items:
+            type: string
+          default: []
+        host:
+          type: string
+          default: 127.0.0.1
+        model_path:
+          type:
+          - string
+          - 'null'
+          default: null
+        port:
+          type: integer
+          format: int32
+          default: 8188
+          minimum: 0
+        server_bin:
+          type:
+          - string
+          - 'null'
+          default: null
+        timeout_seconds:
+          type: integer
+          format: int64
+          default: 120
+          minimum: 0
+      additionalProperties: false
+    WorkflowStreamDelta:
+      type: object
+      description: Streaming token frame emitted by streaming workflow endpoints (`stream = true`).
+      required:
+      - job_id
+      - delta
+      - done
+      properties:
+        delta:
+          type: string
+        done:
+          type: boolean
         job_id:
           type: string
           format: uuid
-        preview:
-          $ref: "#/components/schemas/PreviewArtifact"
-    InjectRequest:
-      type: object
-      required: [target, text]
-      properties:
-        target:
-          type: string
-          enum:
-            - gui_accessible
-            - gui_clipboard
-            - terminal_bracketed_paste
-            - terminal_kitty_remote
-        text:
-          type: string
-        auto_submit:
-          type: boolean
-          default: false
-    InjectionPlan:
-      type: object
-      required: [target, payload, auto_submit]
-      properties:
-        target:
-          type: string
-          enum:
-            - gui_accessible
-            - gui_clipboard
-            - terminal_bracketed_paste
-            - terminal_kitty_remote
-        payload:
-          type: string
-        auto_submit:
-          type: boolean
-    TranscriptionResult:
-      type: object
-      required: [text, notes]
-      properties:
-        text:
-          type: string
-        detected_language:
-          type:
-            - string
-            - "null"
-        notes:
-          type: array
-          items:
-            type: string
-    DictationCaptureResult:
-      type: object
-      required: [session, transcription]
-      properties:
-        session:
-          $ref: "#/components/schemas/CaptureSession"
-        transcription:
-          $ref: "#/components/schemas/TranscriptionResult"
-        audio_file:
-          type:
-            - string
-            - "null"
+        receipt:
+          oneOf:
+          - $ref: '#/components/schemas/CompositionReceipt'
+          - type: 'null'
+tags:
+- name: System
+  description: Daemon health, hardware profile, configuration, providers, and live SSE event bus
+- name: Sessions
+  description: Live dictation capture sessions and offline audio transcription
+- name: Workflows
+  description: Structured composition, rewrite, translation, and selection Quick Action workflows
+- name: Host
+  description: Focused application context, dry-run injection plans, and OS text injection
+- name: Models
+  description: Local model catalog, verified downloads, activation, and cleanup
+- name: Knowledge
+  description: Personal vocabulary, spoken snippets, prompt presets, and FTS5 history

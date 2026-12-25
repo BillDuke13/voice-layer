@@ -6,20 +6,20 @@
     <string>com.memenow.voicelayerd</string>
     <key>ProgramArguments</key>
     <array>
-        <string>__HOME__/.local/bin/voicelayerd</string>
+        <string>/usr/local/bin/voicelayerd</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
+    <true/>
+    <key>EnvironmentVariables</key>
     <dict>
-        <key>SuccessfulExit</key>
-        <false/>
+        <key>VOICELAYER_LOG_LEVEL</key>
+        <string>info</string>
     </dict>
-    <key>ThrottleInterval</key>
-    <integer>2</integer>
     <key>StandardOutPath</key>
-    <string>__HOME__/Library/Logs/voicelayerd.log</string>
+    <string>/tmp/voicelayerd.out.log</string>
     <key>StandardErrorPath</key>
-    <string>__HOME__/Library/Logs/voicelayerd.log</string>
+    <string>/tmp/voicelayerd.err.log</string>
 </dict>
 </plist>

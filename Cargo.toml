@@ -1,11 +1,14 @@
 [workspace]
 members = [
-  "crates/voicelayer-cli",
   "crates/voicelayer-core",
-  "crates/voicelayer-desktop",
-  "crates/voicelayer-testkit",
-  "crates/voicelayer-ui",
+  "crates/voicelayer-audio",
+  "crates/voicelayer-inference",
+  "crates/voicelayer-host",
+  "crates/voicelayer-storage",
   "crates/voicelayerd",
+  "crates/voicelayer-cli",
+  "crates/voicelayer-testkit",
+  "apps/desktop/src-tauri",
 ]
 resolver = "2"
 
@@ -13,36 +16,75 @@ resolver = "2"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.100"
-version = "0.2.0"
+version = "0.3.0"
 
 [workspace.dependencies]
-arboard = "3.7.0"
-axum = { version = "0.8.9", features = ["http1", "json", "macros"] }
-bytemuck = { version = "1.25.2", features = ["derive"] }
-bytes = "1.12.2"
-clap = { version = "4.6.10", features = ["derive", "env"] }
-cpal = "0.18.2"
-crossterm = "0.29.0"
-directories = "6.0.0"
-futures-util = "0.3.34"
-hound = "3.5.1"
-http-body-util = "0.1.5"
-hyper = { version = "1.13.0", features = ["client", "http1"] }
-hyper-util = { version = "0.1.21", features = ["tokio"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
-tempfile = "3.27.0"
-thiserror = "2.0.21"
-toml = "1.2.3"
-tokio = { version = "1.54.1", features = ["full"] }
-tokio-stream = { version = "0.1.19", features = ["sync"] }
-tower = { version = "0.5.3", features = ["util"] }
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
-unicode-segmentation = "1.13.3"
-unicode-width = "0.2.3"
-uuid = { version = "1.29.3", features = ["serde", "v4"] }
+# Workspace crates
 voicelayer-core = { path = "crates/voicelayer-core" }
+voicelayer-audio = { path = "crates/voicelayer-audio" }
+voicelayer-inference = { path = "crates/voicelayer-inference" }
+voicelayer-host = { path = "crates/voicelayer-host" }
+voicelayer-storage = { path = "crates/voicelayer-storage" }
 voicelayer-testkit = { path = "crates/voicelayer-testkit" }
-voicelayer-ui = { path = "crates/voicelayer-ui" }
-zbus = { version = "6.5.0", default-features = true }
+
+# Core & Async
+bytes = "1.12"
+directories = "6.0"
+futures-util = "0.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.54", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-util = "0.7"
+toml = "1.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1.29", features = ["serde", "v4"] }
+
+# HTTP & Single-Source-of-Truth OpenAPI
+axum = { version = "0.8", features = ["http1", "json", "macros"] }
+http-body-util = "0.1"
+hyper = { version = "1.13", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "stream", "rustls"] }
+utoipa = { version = "6.0", features = ["axum_extras", "uuid", "yaml"] }
+utoipa-axum = "0.3"
+
+# Audio & DSP
+cpal = "0.18"
+hound = "3.5"
+ringbuf = "0.6"
+rubato = "5.1"
+symphonia = { version = "0.6", default-features = false, features = ["aac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+
+# Storage & Crypto
+rusqlite = { version = "0.44", features = ["bundled"] }
+sha2 = "0.11"
+
+# Native Inference (feature-gated)
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "ndarray"] }
+transcribe-rs = { version = "0.3", default-features = false }
+whisper-rs = "0.16"
+
+# Host Integration & OS APIs
+arboard = "3.7"
+ashpd = { version = "0.14", default-features = false, features = ["clipboard", "global_shortcuts", "remote_desktop", "screencast", "settings", "tokio"] }
+atspi = "0.30"
+core-graphics = "0.25"
+global-hotkey = "0.10"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+
+# CLI / TUI
+clap = { version = "4.6", features = ["derive", "env"] }
+crossterm = "0.29"
+ratatui = "0.30"
+
+# Desktop (Tauri v2)
+tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
+tauri-build = "2"
+
+# Testing
+tempfile = "3.27"
