@@ -69,5 +69,10 @@ mod tests {
         assert_eq!(loaded.asr.language.as_deref(), Some("zh"));
         assert!(!loaded.injection.auto_inject_on_stop);
         assert_eq!(loaded.terminal.default_stop_action, StopAction::Copy);
+
+        // Saving directly inside an existing shared directory (e.g. /tmp) must not fail chmod.
+        let shared_tmp = std::env::temp_dir().join(format!("vl-cfg-{}.toml", uuid::Uuid::new_v4()));
+        cfg.save_to(&shared_tmp).unwrap();
+        let _ = std::fs::remove_file(&shared_tmp);
     }
 }

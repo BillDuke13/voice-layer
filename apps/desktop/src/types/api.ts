@@ -284,11 +284,14 @@ export interface VoiceLayerConfig {
     default_output_language?: string | null;
   };
   terminal: {
-    default_target: InjectTarget;
-    default_stop_action: string;
-    tmux_target?: string | null;
-    wezterm_pane?: string | null;
+    ptt_key: string;
+    tmux_target_pane?: string | null;
+    wezterm_target_pane_id?: string | null;
     kitty_match?: string | null;
+    default_stop_action: "inject" | "copy" | "save" | "none";
+    copy_on_stop: boolean;
+    restore_clipboard_on_exit: boolean;
+    save_dir?: string | null;
   };
 }
 

@@ -27,7 +27,7 @@ It is not a traditional input method editor. The product supports:
 - **100% Pure Rust backend** (`crates/`):
   - `voicelayer-core`: shared domain schemas (`utoipa::ToSchema`), unified `config.toml`, and async UDS HTTP/1.1 + SSE `DaemonClient`.
   - `voicelayer-audio`: zero-allocation `cpal` capture, lock-free `ringbuf`, `rubato` Sinc resampling, 8-band Goertzel telemetry, 32 ms frame-level Silero/Energy VAD, and `symphonia`/`hound` audio decoding.
-  - `voicelayer-inference`: pure-Rust `AsrEngine` & `LlmEngine` traits, managed `whisper-server` + OpenAI-compatible HTTP/SSE clients, feature-gated native ONNX/Whisper engines, deterministic post-processing, and SHA-256 verified `ModelManager`.
+  - `voicelayer-inference`: pure-Rust `AsrEngine` & `LlmEngine` traits, managed `whisper-server` + OpenAI-compatible HTTP/SSE clients, feature-gated native ONNX/Whisper engines, deterministic post-processing, and SHA-256 checksum-tracked `ModelManager` (enforcing pinned digests when provided).
   - `voicelayer-host`: Ubuntu GNOME Wayland (AT-SPI2, XDG RemoteDesktop/GlobalShortcuts portals, `wtype`/`ydotool` fallback), macOS (`AXUIElement`, multi-type `NSPasteboard` transient+restore, `CGEvent`), and terminal adapters (`tmux`, `WezTerm`, `Kitty`, bracketed paste).
   - `voicelayer-storage`: owner-only (`0600`) SQLite WAL + FTS5 persistence for history, vocabulary, snippets, presets, and installed models.
   - `voicelayerd`: local `/v1` Axum HTTP + SSE daemon over an owner-only (`0700`/`0600`) Unix domain socket with `--export-openapi`.

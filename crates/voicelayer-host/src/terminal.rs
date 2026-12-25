@@ -48,16 +48,40 @@ pub fn is_terminal_app(
     check(app_id) || check(app_name) || check(window_title)
 }
 
+static TMUX_BUFFER_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn validate_non_flag_target(raw: &str, kind: &str) -> Result<String, HostError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') || trimmed.chars().any(|c| c.is_control()) {
+        return Err(HostError::Terminal(format!(
+            "invalid {kind} target_id `{trimmed}` (must not start with `-` or contain control chars)"
+        )));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_wezterm_pane_id(raw: &str) -> Result<String, HostError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return Err(HostError::Terminal(format!(
+            "invalid WezTerm pane_id `{trimmed}` (expected numeric pane id)"
+        )));
+    }
+    Ok(trimmed.to_owned())
+}
+
 /// Inject text into a `tmux` pane using `load-buffer` + `paste-buffer -d -p` (bracketed paste).
 pub async fn inject_tmux(plan: &InjectionPlan) -> Result<InjectionReceipt, HostError> {
     let started = Instant::now();
     let target_pane = match plan.target_id.as_deref().filter(|v| !v.trim().is_empty()) {
-        Some(explicit) => explicit.trim().to_owned(),
+        Some(explicit) => validate_non_flag_target(explicit, "tmux")?,
         None => discover_tmux_pane().await?,
     };
 
-    // Pass payload via stdin to `tmux load-buffer -` so arbitrary quotes/newlines are safe.
-    let buffer_name = format!("voicelayer-{}", std::process::id());
+    // Pass payload via stdin to `tmux load-buffer -` with a unique buffer name so concurrent
+    // injections never collide and arbitrary quotes/newlines remain safe.
+    let seq = TMUX_BUFFER_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let buffer_name = format!("voicelayer-{}-{seq}", std::process::id());
     let mut load = Command::new("tmux")
         .args(["load-buffer", "-b", &buffer_name, "-"])
         .stdin(Stdio::piped())
@@ -101,6 +125,10 @@ pub async fn inject_tmux(plan: &InjectionPlan) -> Result<InjectionReceipt, HostE
         .await
         .map_err(|e| HostError::Terminal(format!("failed to run tmux paste-buffer: {e}")))?;
     if !paste_out.status.success() {
+        let _ = Command::new("tmux")
+            .args(["delete-buffer", "-b", &buffer_name])
+            .output()
+            .await;
         return Err(HostError::Terminal(format!(
             "tmux paste-buffer failed: {}",
             String::from_utf8_lossy(&paste_out.stderr).trim()
@@ -137,7 +165,7 @@ pub async fn inject_tmux(plan: &InjectionPlan) -> Result<InjectionReceipt, HostE
 pub async fn inject_wezterm(plan: &InjectionPlan) -> Result<InjectionReceipt, HostError> {
     let started = Instant::now();
     let pane_id = match plan.target_id.as_deref().filter(|v| !v.trim().is_empty()) {
-        Some(explicit) => explicit.trim().to_owned(),
+        Some(explicit) => validate_wezterm_pane_id(explicit)?,
         None => discover_wezterm_pane().await?,
     };
 
@@ -191,8 +219,9 @@ pub async fn inject_kitty(plan: &InjectionPlan) -> Result<InjectionReceipt, Host
         "auto".to_owned(),
     ];
     if let Some(match_expr) = plan.target_id.as_deref().filter(|v| !v.trim().is_empty()) {
+        let valid = validate_non_flag_target(match_expr, "kitty")?;
         args.push("--match".to_owned());
-        args.push(match_expr.trim().to_owned());
+        args.push(valid);
     }
 
     let mut cmd = Command::new("kitten")
@@ -341,5 +370,17 @@ mod tests {
         assert_eq!(select_tmux_pane(listing, Some("%0")).as_deref(), Some("%2"));
         assert_eq!(select_tmux_pane(listing, None).as_deref(), Some("%0"));
         assert_eq!(select_tmux_pane("%0 1 1\n", Some("%0")), None);
+    }
+
+    #[test]
+    fn target_validators_reject_flag_and_option_injection() {
+        assert!(validate_non_flag_target("%3", "tmux").is_ok());
+        assert!(validate_non_flag_target("id:12", "kitty").is_ok());
+        assert!(validate_non_flag_target("--no-paste", "kitty").is_err());
+        assert!(validate_non_flag_target("-t", "tmux").is_err());
+        assert!(validate_non_flag_target("bad\nflag", "tmux").is_err());
+        assert!(validate_wezterm_pane_id("42").is_ok());
+        assert!(validate_wezterm_pane_id("--no-paste").is_err());
+        assert!(validate_wezterm_pane_id("42;rm").is_err());
     }
 }

@@ -27,7 +27,7 @@ speech_pad_ms = 120
 max_utterance_secs = 25
 
 [asr]
-# "whisper_server" | "whisper_native" | "onnx_parakeet" | "onnx_sensevoice" | "onnx_moonshine" | "openai_http"
+# "whisper_server" | "whisper_native" | "openai_http"
 default_provider = "whisper_server"
 # default_model = "whisper-large-v3-turbo-q5_0"
 # language = "en" # omit for multilingual auto-detection
@@ -91,8 +91,11 @@ launch_at_login = false
 # default_output_language = "en"
 
 [terminal]
-default_target = "terminal_bracketed_paste"
+ptt_key = "space"
 default_stop_action = "inject"
-# tmux_target = "%2"
-# wezterm_pane = "0"
+copy_on_stop = false
+restore_clipboard_on_exit = true
+# tmux_target_pane = "%2"
+# wezterm_target_pane_id = "0"
 # kitty_match = "title:editor"
+# save_dir = "~/.local/share/voicelayer/transcripts"

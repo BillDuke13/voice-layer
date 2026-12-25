@@ -63,13 +63,28 @@ fn html_docs_have_no_broken_local_links() {
 }
 
 #[test]
+fn config_example_parses_and_validates() {
+    let example = repo_root().join("config/config.toml.example");
+    let cfg = voicelayer_core::VoiceLayerConfig::load_file_only(&example)
+        .expect("config/config.toml.example must parse cleanly under deny_unknown_fields");
+    cfg.validate()
+        .expect("config/config.toml.example must pass VoiceLayerConfig::validate()");
+}
+
+#[test]
 fn docs_and_manifests_contain_no_legacy_python_or_iced_references() {
     let root = repo_root();
     let mut targets = vec![
         root.join("README.md"),
         root.join("CLAUDE.md"),
         root.join("openapi/voicelayerd.v1.yaml"),
+        root.join("config/config.toml.example"),
         root.join("systemd/voicelayerd.env.example"),
+        root.join("systemd/voicelayerd.service"),
+        root.join("systemd/voicelayer-whisper-server.service"),
+        root.join(".github/pull_request_template.md"),
+        root.join(".github/ISSUE_TEMPLATE/bug_report.yml"),
+        root.join(".github/ISSUE_TEMPLATE/feature_request.yml"),
     ];
     collect_html_files(&root.join("docs"), &mut targets);
 
@@ -79,6 +94,8 @@ fn docs_and_manifests_contain_no_legacy_python_or_iced_references() {
         "worker-protocol.html",
         "uv run",
         "iced GUI",
+        "whisper-cli",
+        "record-transcribe",
     ];
 
     for path in targets {

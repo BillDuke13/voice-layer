@@ -10,7 +10,7 @@ VoiceLayer goes beyond basic speech-to-text dictation. Built entirely in Rust wi
 
 - **100% Pure Rust Runtime (Zero Python Dependency)**: Single native daemon (`voicelayerd`), CLI/TUI (`vl`), and Tauri v2 desktop app (`vl-desktop`).
 - **Real-Time Audio & 32 ms Streaming VAD**: Zero-allocation `cpal` capture feeding a lock-free `ringbuf`, anti-aliased `rubato` Sinc resampling to 16 kHz, 8-band 30 Hz Goertzel level telemetry, and frame-level Silero ONNX / Energy VAD with pre-roll buffering.
-- **Multi-Engine Local ASR & Verified Model Manager**: Managed `whisper-server` (crash-isolated), OpenAI-compatible HTTP/SSE endpoints, and feature-gated native ONNX (`Parakeet TDT`, `SenseVoice`, `Moonshine`) & `whisper-rs` engines, backed by `vl models list|pull|use|rm` with SHA-256 verification.
+- **Multi-Engine Local ASR & Model Manager**: Managed `whisper-server` (crash-isolated), OpenAI-compatible HTTP/SSE endpoints, and feature-gated native `whisper-rs` (`whisper_native`) engine, backed by `vl models list|pull|use|rm` with SHA-256 checksum recording (and pinned-digest verification).
 - **End-to-End Host Injection & Selection Reading**:
   - **Ubuntu GNOME Wayland**: AT-SPI2 semantic `EditableText` insertion & selection reading, XDG `RemoteDesktop` Portal synthetic paste, `wtype`/`ydotool` fallback, and safe clipboard restoration.
   - **macOS Apple Silicon**: `AXUIElement` direct insertion & selection reading, multi-type `NSPasteboard` snapshot/restore with `org.nspasteboard.TransientType` markers, and `CGEvent` `Cmd+V`.
@@ -42,7 +42,7 @@ apps/
 
 ### Prerequisites
 
-- **Rust** `1.88+` (MSRV) & **pnpm** `10+` / **Node.js** `22+`
+- **Rust** `1.100+` (MSRV) & **pnpm** `12+` / **Node.js** `22+`
 - **Ubuntu 24.04+** system libraries for audio, D-Bus, and Tauri WebKitGTK:
   ```bash
   sudo apt-get install -y pkg-config libasound2-dev libdbus-1-dev \

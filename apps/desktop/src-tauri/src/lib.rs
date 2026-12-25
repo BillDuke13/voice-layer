@@ -14,11 +14,12 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 use voicelayer_core::{
     AudioDeviceInfo, CaptureSession, ComposeRequest, CompositionReceipt, CreatePresetRequest,
-    CreateSnippetRequest, CreateVocabularyRequest, DaemonClient, DictationCaptureResult,
-    EventEnvelope, FocusedAppContext, HealthResponse, HistoryQuery, HistoryRecord, InjectRequest,
-    InjectionReceipt, ModelSpec, PromptPreset, ProviderDescriptor, RewriteRequest,
-    SelectionActionRequest, Snippet, StartDictationRequest, StopDictationRequest, TranslateRequest,
-    TriggerKind, VocabularyEntry, VoiceLayerConfig, config_path, default_socket_path,
+    CreateSnippetRequest, CreateVocabularyRequest, DaemonClient, DaemonEvent,
+    DictationCaptureResult, EventEnvelope, FocusedAppContext, HealthResponse, HistoryQuery,
+    HistoryRecord, InjectRequest, InjectionReceipt, ModelSpec, PromptPreset, ProviderDescriptor,
+    RewriteRequest, SelectionActionRequest, Snippet, StartDictationRequest, StopDictationRequest,
+    TranslateRequest, TriggerKind, VocabularyEntry, VoiceLayerConfig, config_path,
+    default_socket_path,
 };
 use voicelayer_host::{HotkeyAction, spawn_global_hotkeys};
 
@@ -45,9 +46,20 @@ fn load_config() -> VoiceLayerConfig {
         .unwrap_or_else(VoiceLayerConfig::default_with_env)
 }
 
-/// Ensure a local `voicelayerd` daemon is running; spawn a sibling binary if the socket is absent.
+fn daemon_socket_is_live(socket_path: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::net::UnixStream::connect(socket_path).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        socket_path.exists()
+    }
+}
+
+/// Ensure a local `voicelayerd` daemon is running; spawn a sibling binary if no live daemon answers.
 fn ensure_daemon_running(socket_path: &std::path::Path) {
-    if socket_path.exists() {
+    if daemon_socket_is_live(socket_path) {
         return;
     }
     let candidate = std::env::current_exe()
@@ -104,6 +116,15 @@ fn hide_surface_window(app: &AppHandle, label: &str) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(label) {
         let _ = win.hide();
     }
+    Ok(())
+}
+
+/// Capture the currently focused external application and selected text *before*
+/// focusing Quick Action so AT-SPI2 / AXUIElement never reads Quick Action itself.
+async fn open_quick_action_flow(app: &AppHandle, state: &DesktopState) -> Result<(), String> {
+    let captured_ctx = state.client.host_context().await.ok();
+    show_surface_window(app, "quick-action", true)?;
+    let _ = app.emit("vl://quick-action-opened", captured_ctx);
     Ok(())
 }
 
@@ -169,7 +190,7 @@ async fn handle_hotkey_action(app: &AppHandle, state: &DesktopState, action: Hot
             }
         }
         HotkeyAction::QuickAction => {
-            let _ = show_surface_window(app, "quick-action", true);
+            let _ = open_quick_action_flow(app, state).await;
         }
         HotkeyAction::PasteLast => {
             let _ = state.client.paste_last().await;
@@ -506,8 +527,8 @@ fn hide_hud(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_quick_action(app: AppHandle) -> Result<(), String> {
-    show_surface_window(&app, "quick-action", true)
+async fn open_quick_action(app: AppHandle, state: State<'_, DesktopState>) -> Result<(), String> {
+    open_quick_action_flow(&app, &state).await
 }
 
 #[tauri::command]
@@ -531,7 +552,7 @@ pub fn run() {
 
     let config = load_config();
     let socket = config.daemon.socket_path();
-    if socket == default_socket_path() || !socket.exists() {
+    if socket == default_socket_path() || !daemon_socket_is_live(&socket) {
         ensure_daemon_running(&socket);
     }
 
@@ -540,6 +561,14 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(desktop_state.clone())
+        .on_window_event(|window, event| {
+            if matches!(window.label(), "main" | "hud" | "quick-action")
+                && let tauri::WindowEvent::CloseRequested { api, .. } = event
+            {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             if let Some(hud) = app.get_webview_window("hud") {
@@ -588,9 +617,13 @@ pub fn run() {
             )?;
 
             let tray_state = desktop_state.clone();
-            let _tray = TrayIconBuilder::new()
+            let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("VoiceLayer — Local Voice Composition")
+                .tooltip("VoiceLayer — Local Voice Composition");
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _tray = tray_builder
                 .on_menu_event(move |app_handle, event| {
                     let st = tray_state.clone();
                     let handle = app_handle.clone();
@@ -606,7 +639,9 @@ pub fn run() {
                             });
                         }
                         "quick_action" => {
-                            let _ = show_surface_window(&handle, "quick-action", true);
+                            tauri::async_runtime::spawn(async move {
+                                let _ = open_quick_action_flow(&handle, &st).await;
+                            });
                         }
                         "open_studio" => {
                             let _ = show_surface_window(&handle, "main", true);
@@ -631,13 +666,28 @@ pub fn run() {
 
             // Spawn background SSE bridge from voicelayerd -> Tauri `vl://event`
             let sse_app = app.handle().clone();
-            let sse_client = desktop_state.client.clone();
+            let sse_state = desktop_state.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
                     let (tx, mut rx) = mpsc::unbounded_channel::<EventEnvelope>();
-                    let c = sse_client.clone();
+                    let c = sse_state.client.clone();
                     let reader = tokio::spawn(async move { c.stream_events(tx).await });
                     while let Some(envelope) = rx.recv().await {
+                        match &envelope.event {
+                            DaemonEvent::DictationSessionStarted { session_id } => {
+                                *sse_state.active_session.lock().await = Some(*session_id);
+                            }
+                            DaemonEvent::DictationCompleted { session_id, .. }
+                            | DaemonEvent::DictationCancelled { session_id }
+                            | DaemonEvent::DictationFailed { session_id, .. } => {
+                                let mut active = sse_state.active_session.lock().await;
+                                if *active == Some(*session_id) {
+                                    *active = None;
+                                }
+                                let _ = hide_surface_window(&sse_app, "hud");
+                            }
+                            _ => {}
+                        }
                         if let Ok(payload) = serde_json::to_value(&envelope) {
                             let _ = sse_app.emit("vl://event", payload);
                         }
@@ -648,12 +698,15 @@ pub fn run() {
                 }
             });
 
-            // Spawn OS global shortcuts listener (XDG GlobalShortcuts on Linux Wayland)
+            // Initialize OS global shortcuts on the main thread (required by macOS HIToolbox /
+            // global-hotkey) with Tokio entered so Linux XDG portal registration can spawn cleanly.
+            let (mut hk_rx, hk_guard) =
+                tauri::async_runtime::block_on(async { spawn_global_hotkeys(hotkeys_cfg) });
+            app.manage(hk_guard);
             let hk_app = app.handle().clone();
             let hk_state = desktop_state.clone();
             tauri::async_runtime::spawn(async move {
-                let (mut rx, _handle) = spawn_global_hotkeys(hotkeys_cfg);
-                while let Ok(ev) = rx.recv().await {
+                while let Ok(ev) = hk_rx.recv().await {
                     handle_hotkey_action(&hk_app, &hk_state, ev.action).await;
                 }
             });

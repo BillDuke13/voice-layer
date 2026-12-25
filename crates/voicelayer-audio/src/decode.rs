@@ -24,13 +24,29 @@ pub fn encode_wav_bytes(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, Au
     Ok(cursor.into_inner())
 }
 
-/// Write 16 kHz mono `f32` samples to disk as a 16-bit PCM WAV file.
+/// Write 16 kHz mono `f32` samples to disk as an owner-only (`0600`) 16-bit PCM WAV file.
 pub fn write_wav_file(path: &Path, samples: &[f32], sample_rate: u32) -> Result<(), AudioError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
     }
     let bytes = encode_wav_bytes(samples, sample_rate)?;
-    std::fs::write(path, bytes)?;
+    {
+        use std::io::Write as _;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(path)?;
+        file.write_all(&bytes)?;
+    }
     Ok(())
 }
 
@@ -86,7 +102,13 @@ fn decode_wav_hound(path: &Path) -> Result<DecodedAudio, AudioError> {
     let interleaved: Vec<f32> = match spec.sample_format {
         hound::SampleFormat::Float => reader.samples::<f32>().collect::<Result<Vec<_>, _>>()?,
         hound::SampleFormat::Int => {
-            let max_val = ((1_i64 << (spec.bits_per_sample.saturating_sub(1))) as f32).max(1.0);
+            if !(1..=32).contains(&spec.bits_per_sample) {
+                return Err(AudioError::Decode(format!(
+                    "unsupported integer WAV bit depth: {}",
+                    spec.bits_per_sample
+                )));
+            }
+            let max_val = ((1_i64 << (spec.bits_per_sample - 1)) as f32).max(1.0);
             reader
                 .samples::<i32>()
                 .map(|r| r.map(|v| v as f32 / max_val))

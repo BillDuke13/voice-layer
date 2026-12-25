@@ -239,6 +239,7 @@ async fn patch_config(
     State(state): State<AppState>,
     Json(new_config): Json<VoiceLayerConfig>,
 ) -> Result<Json<VoiceLayerConfig>, ApiError> {
+    new_config.validate()?;
     if let Some(path) = &state.config_path {
         new_config.save_to(path)?;
     }
@@ -294,6 +295,7 @@ async fn get_sessions(State(state): State<AppState>) -> Json<Vec<CaptureSession>
     request_body = StartDictationRequest,
     responses(
         (status = 200, description = "Dictation capture session started", body = CaptureSession),
+        (status = 409, description = "Another dictation session is already active", body = ProblemDetails),
         (status = 503, description = "Audio input or ASR provider unavailable", body = ProblemDetails)
     )
 )]
@@ -617,8 +619,20 @@ async fn post_inject_paste_last(
     responses((status = 200, description = "Curated local model catalog with installed status", body = [ModelSpec]))
 )]
 async fn get_models(State(state): State<AppState>) -> Result<Json<Vec<ModelSpec>>, ApiError> {
-    let active = state.config.read().await.asr.default_model.clone();
-    let models = state.models.list(active.as_deref())?;
+    let cfg = state.config.read().await;
+    let active_owned: Vec<String> = [
+        cfg.asr.default_model.clone(),
+        cfg.asr.whisper_server.model_path.clone(),
+        cfg.vad.model_path.clone(),
+        cfg.llm.model.clone(),
+        cfg.llm.model_path.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    drop(cfg);
+    let active_refs: Vec<&str> = active_owned.iter().map(String::as_str).collect();
+    let models = state.models.list(&active_refs)?;
     Ok(Json(models))
 }
 
@@ -668,7 +682,7 @@ async fn post_model_activate(
         ApiError::bad_request(format!("model `{id}` is not installed; pull it first"))
     })?;
 
-    let mut models = state.models.list(Some(&id))?;
+    let mut models = state.models.list(&[id.as_str()])?;
     let spec = models
         .iter_mut()
         .find(|m| m.id == id)
@@ -680,7 +694,7 @@ async fn post_model_activate(
         ModelKind::Asr => {
             cfg.asr.default_model = Some(spec.id.clone());
             cfg.asr.default_provider = spec.engine.clone();
-            if spec.engine == "whisper_server" {
+            if spec.engine == "whisper_server" || spec.engine == "whisper_native" {
                 cfg.asr.whisper_server.model_path = Some(path.display().to_string());
             }
         }
@@ -696,7 +710,7 @@ async fn post_model_activate(
     drop(cfg);
 
     if let Some(cfg_path) = &state.config_path {
-        let _ = snapshot.save_to(cfg_path);
+        snapshot.save_to(cfg_path)?;
     }
     state.engines.apply_config(&snapshot).await;
     state.events.publish(DaemonEvent::ConfigUpdated);
@@ -796,7 +810,8 @@ async fn get_snippets(State(state): State<AppState>) -> Result<Json<Vec<Snippet>
     request_body = CreateSnippetRequest,
     responses(
         (status = 200, description = "Created snippet", body = Snippet),
-        (status = 400, description = "Invalid snippet", body = ProblemDetails)
+        (status = 400, description = "Invalid snippet", body = ProblemDetails),
+        (status = 409, description = "Duplicate snippet trigger phrase", body = ProblemDetails)
     )
 )]
 async fn post_snippets(

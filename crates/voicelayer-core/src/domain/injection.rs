@@ -85,11 +85,14 @@ impl InjectionPlan {
     pub fn from_request(request: &InjectRequest) -> Self {
         let payload = match request.target {
             InjectTarget::TerminalBracketedPaste => {
+                // Strip embedded bracketed-paste delimiters so untrusted text cannot escape
+                // paste mode and execute trailing newlines as shell commands.
+                let safe_text = request
+                    .text
+                    .replace(BRACKETED_PASTE_END, "")
+                    .replace(BRACKETED_PASTE_START, "");
                 let suffix = if request.auto_submit { "\n" } else { "" };
-                format!(
-                    "{BRACKETED_PASTE_START}{}{BRACKETED_PASTE_END}{suffix}",
-                    request.text
-                )
+                format!("{BRACKETED_PASTE_START}{safe_text}{BRACKETED_PASTE_END}{suffix}")
             }
             InjectTarget::TerminalKittyRemote
             | InjectTarget::TerminalTmux

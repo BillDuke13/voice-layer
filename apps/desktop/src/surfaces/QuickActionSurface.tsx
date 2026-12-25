@@ -1,6 +1,6 @@
 import { ArrowRight, Check, CornerDownLeft, Sparkles, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { vlBridge } from "../lib/bridge";
+import { isTauriRuntime, vlBridge } from "../lib/bridge";
 import type { FocusedAppContext } from "../types/api";
 
 const QUICK_CHIPS = [
@@ -21,10 +21,44 @@ export function QuickActionSurface() {
 
   useEffect(() => {
     document.body.classList.add("vl-transparent");
-    vlBridge.getHostContext().then((ctx) => {
+    let disposed = false;
+    let unlistenOpened: (() => void) | undefined;
+
+    const applyContext = (ctx: FocusedAppContext | null) => {
+      if (disposed) return;
       setContext(ctx);
-      if (ctx.selected_text) setSourceText(ctx.selected_text);
-    });
+      if (ctx?.selected_text) {
+        setSourceText(ctx.selected_text);
+      }
+    };
+
+    // In standalone browser preview / tests (outside Tauri), seed initial context on mount.
+    // Inside Tauri, the host captures FocusedAppContext BEFORE focusing Quick Action and sends it
+    // via `vl://quick-action-opened` so AT-SPI2 / AXUIElement never reads Quick Action itself.
+    if (!isTauriRuntime()) {
+      vlBridge
+        .getHostContext()
+        .then(applyContext)
+        .catch((err) => {
+          if (!disposed) setStatus(String(err));
+        });
+    }
+
+    vlBridge
+      .subscribeQuickActionOpened((ctx) => {
+        if (disposed) return;
+        setPreview(null);
+        setStatus(null);
+        applyContext(ctx);
+      })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlistenOpened = fn;
+        }
+      });
+
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         void vlBridge.hideQuickAction();
@@ -32,8 +66,10 @@ export function QuickActionSurface() {
     };
     window.addEventListener("keydown", onKey);
     return () => {
+      disposed = true;
       document.body.classList.remove("vl-transparent");
       window.removeEventListener("keydown", onKey);
+      unlistenOpened?.();
     };
   }, []);
 
@@ -59,10 +95,13 @@ export function QuickActionSurface() {
   const handleReplace = async () => {
     if (!preview) return;
     setBusy(true);
+    setStatus(null);
     try {
+      // Hide Quick Action first so focus returns to the user's editor before injection runs.
+      await vlBridge.hideQuickAction();
+      await new Promise((resolve) => window.setTimeout(resolve, 60));
       const res = await vlBridge.executeInjection(preview, "auto");
       setStatus(`Replaced via ${res.method}`);
-      await vlBridge.hideQuickAction();
     } catch (err) {
       setStatus(String(err));
     } finally {
@@ -91,6 +130,7 @@ export function QuickActionSurface() {
           <button
             id="qa-close-btn"
             type="button"
+            aria-label="Close Quick Action"
             onClick={() => void vlBridge.hideQuickAction()}
             className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-slate-100"
           >

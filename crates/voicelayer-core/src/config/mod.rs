@@ -8,11 +8,37 @@ use utoipa::ToSchema;
 use crate::domain::{InjectTarget, SegmentationMode};
 
 /// Directory for runtime Unix sockets and transient capture state.
+///
+/// Prefers `XDG_RUNTIME_DIR` (via `directories::ProjectDirs::runtime_dir`), falling back
+/// to a UID-scoped directory under the system temp directory to prevent multi-user hijacking.
 pub fn default_runtime_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("voicelayer")
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir).join("voicelayer");
+    }
+    if let Some(dirs) = directories::ProjectDirs::from("com", "memenow", "voicelayer")
+        && let Some(rt) = dirs.runtime_dir()
+    {
+        return rt.to_path_buf();
+    }
+    std::env::temp_dir().join(format!("voicelayer-{}", current_user_scope()))
+}
+
+fn current_user_scope() -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = std::fs::metadata("/proc/self") {
+            return meta.uid().to_string();
+        }
+        if let Some(home) = std::env::var_os("HOME")
+            && let Ok(meta) = std::fs::metadata(home)
+        {
+            return meta.uid().to_string();
+        }
+    }
+    std::env::var("UID")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| format!("pid-{}", std::process::id()))
 }
 
 /// Default daemon control socket (`daemon.sock` under [`default_runtime_dir`]).
@@ -447,12 +473,106 @@ impl VoiceLayerConfig {
         Ok(toml::to_string_pretty(self)?)
     }
 
+    /// Validate security-sensitive fields and numeric bounds before applying or saving config.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let host = self.asr.whisper_server.host.trim();
+        if host.is_empty()
+            || host.contains("://")
+            || host.chars().any(|c| {
+                c.is_whitespace() || matches!(c, '/' | '?' | '#' | '@' | '\\') || c.is_control()
+            })
+        {
+            return Err(ConfigError::InvalidValue {
+                key: "asr.whisper_server.host".to_owned(),
+                value: self.asr.whisper_server.host.clone(),
+                reason: "must be a bare hostname or IP address without scheme or path".to_owned(),
+            });
+        }
+        if self.asr.whisper_server.port == 0 {
+            return Err(ConfigError::InvalidValue {
+                key: "asr.whisper_server.port".to_owned(),
+                value: "0".to_owned(),
+                reason: "port must be in 1..=65535".to_owned(),
+            });
+        }
+        for (key, url_opt) in [
+            (
+                "asr.openai_http.endpoint",
+                self.asr.openai_http.endpoint.as_deref(),
+            ),
+            ("llm.endpoint", self.llm.endpoint.as_deref()),
+        ] {
+            if let Some(raw) = url_opt.map(str::trim).filter(|s| !s.is_empty()) {
+                let valid_scheme = raw.starts_with("http://") || raw.starts_with("https://");
+                if !valid_scheme || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                    return Err(ConfigError::InvalidValue {
+                        key: key.to_owned(),
+                        value: raw.to_owned(),
+                        reason: "endpoint must be a valid http:// or https:// URL".to_owned(),
+                    });
+                }
+            }
+        }
+        if !(0.0..=1.0).contains(&self.vad.threshold) || !self.vad.threshold.is_finite() {
+            return Err(ConfigError::InvalidValue {
+                key: "vad.threshold".to_owned(),
+                value: self.vad.threshold.to_string(),
+                reason: "must be a finite float in 0.0..=1.0".to_owned(),
+            });
+        }
+        if !(1..=120).contains(&self.audio.level_fps) {
+            return Err(ConfigError::InvalidValue {
+                key: "audio.level_fps".to_owned(),
+                value: self.audio.level_fps.to_string(),
+                reason: "must be in 1..=120".to_owned(),
+            });
+        }
+        if self.audio.max_duration_secs == 0 {
+            return Err(ConfigError::InvalidValue {
+                key: "audio.max_duration_secs".to_owned(),
+                value: "0".to_owned(),
+                reason: "must be >= 1".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     pub fn save_to(&self, path: &Path) -> Result<(), ConfigError> {
-        if let Some(parent) = path.parent() {
+        self.validate()?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let created = !parent.exists();
             std::fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            if created {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
         }
         let body = self.to_toml_string()?;
-        std::fs::write(path, body)?;
+        let tmp_name = format!(
+            ".{}.{}.tmp",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("config.toml"),
+            uuid::Uuid::new_v4()
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        {
+            use std::io::Write as _;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts.open(&tmp_path)?;
+            file.write_all(body.as_bytes())?;
+            file.sync_all()?;
+        }
+        std::fs::rename(&tmp_path, path)?;
         Ok(())
     }
 
@@ -566,6 +686,7 @@ impl VoiceLayerConfig {
 
     pub fn apply_env_overrides(&mut self) {
         let env = Env;
+        env.string("VOICELAYER_SOCKET", &mut self.daemon.socket_path_raw);
         env.string("VOICELAYER_SOCKET_PATH", &mut self.daemon.socket_path_raw);
         env.string("VOICELAYER_DATA_DIR", &mut self.daemon.data_dir);
         env.string("VOICELAYER_MODELS_DIR", &mut self.daemon.models_dir);

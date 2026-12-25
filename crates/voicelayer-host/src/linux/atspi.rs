@@ -62,6 +62,7 @@ pub async fn insert_editable_text(text: &str) -> Result<FocusedAppContext, HostE
         .map_err(|e| HostError::Atspi(e.to_string()))?;
 
     let mut insert_pos: i32 = 0;
+    let mut replaced_selection = false;
     if node.text_iface
         && let Ok(text_proxy) = TextProxy::builder(zbus_conn)
             .destination(node.bus_name.clone())
@@ -75,8 +76,9 @@ pub async fn insert_editable_text(text: &str) -> Result<FocusedAppContext, HostE
         {
             let _ = editable.delete_text(start, end).await;
             insert_pos = start;
+            replaced_selection = true;
         }
-        if insert_pos == 0
+        if !replaced_selection
             && let Ok(caret) = text_proxy.caret_offset().await
             && caret >= 0
         {

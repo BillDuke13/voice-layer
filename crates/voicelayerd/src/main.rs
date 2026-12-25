@@ -55,14 +55,31 @@ async fn main() {
         }
     }
 
+    let explicit_cfg = args.config.is_some();
     let cfg_path = args.config.or_else(|| config_path().ok());
     let mut config = match &cfg_path {
-        Some(path) => VoiceLayerConfig::load_from(path)
-            .unwrap_or_else(|_| VoiceLayerConfig::default_with_env()),
-        None => VoiceLayerConfig::default_with_env(),
+        Some(path) if path.exists() => match VoiceLayerConfig::load_from(path) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                eprintln!(
+                    "failed to load configuration from `{}`: {err}",
+                    path.display()
+                );
+                std::process::exit(1);
+            }
+        },
+        Some(path) if explicit_cfg => {
+            eprintln!("specified config file `{}` does not exist", path.display());
+            std::process::exit(1);
+        }
+        _ => VoiceLayerConfig::default_with_env(),
     };
     if let Some(sock) = args.socket {
         config.daemon.socket_path_raw = Some(sock.display().to_string());
+    }
+    if let Err(err) = config.validate() {
+        eprintln!("invalid VoiceLayer configuration: {err}");
+        std::process::exit(1);
     }
 
     init_tracing(&config.daemon.log_level);

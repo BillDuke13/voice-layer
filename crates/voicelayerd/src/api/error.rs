@@ -86,6 +86,7 @@ impl From<StorageError> for ApiError {
     fn from(err: StorageError) -> Self {
         match err {
             StorageError::NotFound(id) => Self::not_found(format!("record not found: {id}")),
+            StorageError::Conflict(msg) => Self::conflict(msg),
             other => Self::internal(other.to_string()),
         }
     }
@@ -99,6 +100,7 @@ impl From<InferenceError> for ApiError {
             }
             InferenceError::InvalidRequest(msg) => Self::bad_request(msg),
             InferenceError::Unavailable(msg) => Self::service_unavailable(msg),
+            InferenceError::Storage(err) => Self::from(err),
             other => Self::internal(other.to_string()),
         }
     }

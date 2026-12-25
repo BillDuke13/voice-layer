@@ -23,6 +23,8 @@ pub enum StorageError {
     Json(#[from] serde_json::Error),
     #[error("record not found: {0}")]
     NotFound(String),
+    #[error("conflict: {0}")]
+    Conflict(String),
     #[error("storage lock poisoned")]
     LockPoisoned,
 }
@@ -178,14 +180,27 @@ impl Storage {
     pub fn open(path: &Path) -> Result<Self, StorageError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
         }
         let conn = Connection::open(path)?;
+        let storage = Self::init_connection(conn)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+            let mode = std::fs::Permissions::from_mode(0o600);
+            let _ = std::fs::set_permissions(path, mode.clone());
+            let mut wal = path.as_os_str().to_os_string();
+            wal.push("-wal");
+            let _ = std::fs::set_permissions(&wal, mode.clone());
+            let mut shm = path.as_os_str().to_os_string();
+            shm.push("-shm");
+            let _ = std::fs::set_permissions(&shm, mode);
         }
-        Self::init_connection(conn)
+        Ok(storage)
     }
 
     /// Open an isolated in-memory database (for unit and integration tests).
@@ -293,45 +308,50 @@ impl Storage {
         self.with_conn(|conn| {
             let mut out = Vec::new();
             if let Some(q) = search {
-                let fts_query = sanitize_fts_query(q);
-                let mut stmt = if mode.is_some() {
-                    conn.prepare(
-                        "SELECT h.id, h.session_id, h.mode, h.provider_id, h.model_id, h.language,
-                                h.raw_text, h.final_text, h.target_app, h.duration_ms, h.audio_path, h.created_at_ms
-                         FROM history h
-                         JOIN history_fts f ON h.rowid = f.rowid
-                         WHERE history_fts MATCH ?1 AND h.mode = ?2
-                         ORDER BY h.created_at_ms DESC LIMIT ?3 OFFSET ?4",
-                    )?
-                } else {
-                    conn.prepare(
-                        "SELECT h.id, h.session_id, h.mode, h.provider_id, h.model_id, h.language,
-                                h.raw_text, h.final_text, h.target_app, h.duration_ms, h.audio_path, h.created_at_ms
-                         FROM history h
-                         JOIN history_fts f ON h.rowid = f.rowid
-                         WHERE history_fts MATCH ?1
-                         ORDER BY h.created_at_ms DESC LIMIT ?2 OFFSET ?3",
-                    )?
-                };
-                if let Some(m) = mode {
-                    let rows = stmt.query_map(params![fts_query, m, limit, offset], row_to_history)?;
-                    for row in rows {
-                        out.push(row?);
-                    }
-                } else {
-                    let rows = stmt.query_map(params![fts_query, limit, offset], row_to_history)?;
-                    for row in rows {
-                        out.push(row?);
+                if let Some(fts_query) = sanitize_fts_query(q) {
+                    let mut stmt = if mode.is_some() {
+                        conn.prepare(
+                            "SELECT h.id, h.session_id, h.mode, h.provider_id, h.model_id, h.language,
+                                    h.raw_text, h.final_text, h.target_app, h.duration_ms, h.audio_path, h.created_at_ms
+                             FROM history h
+                             JOIN history_fts f ON h.rowid = f.rowid
+                             WHERE history_fts MATCH ?1 AND h.mode = ?2
+                             ORDER BY h.created_at_ms DESC LIMIT ?3 OFFSET ?4",
+                        )?
+                    } else {
+                        conn.prepare(
+                            "SELECT h.id, h.session_id, h.mode, h.provider_id, h.model_id, h.language,
+                                    h.raw_text, h.final_text, h.target_app, h.duration_ms, h.audio_path, h.created_at_ms
+                             FROM history h
+                             JOIN history_fts f ON h.rowid = f.rowid
+                             WHERE history_fts MATCH ?1
+                             ORDER BY h.created_at_ms DESC LIMIT ?2 OFFSET ?3",
+                        )?
+                    };
+                    if let Some(m) = mode {
+                        let rows = stmt.query_map(params![fts_query, m, limit, offset], row_to_history)?;
+                        for row in rows {
+                            out.push(row?);
+                        }
+                    } else {
+                        let rows = stmt.query_map(params![fts_query, limit, offset], row_to_history)?;
+                        for row in rows {
+                            out.push(row?);
+                        }
                     }
                 }
-                // Fallback substring LIKE search for CJK/symbol queries when FTS5 tokenization misses.
+                // Fallback substring LIKE search for CJK/punctuation queries when FTS5 misses.
                 if out.is_empty() {
-                    let like = format!("%{q}%");
+                    let escaped = q
+                        .replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_");
+                    let like = format!("%{escaped}%");
                     let mut stmt = conn.prepare(
                         "SELECT id, session_id, mode, provider_id, model_id, language,
                                 raw_text, final_text, target_app, duration_ms, audio_path, created_at_ms
                          FROM history
-                         WHERE (final_text LIKE ?1 OR raw_text LIKE ?1)
+                         WHERE (final_text LIKE ?1 ESCAPE '\\' OR raw_text LIKE ?1 ESCAPE '\\')
                            AND (?2 IS NULL OR mode = ?2)
                          ORDER BY created_at_ms DESC LIMIT ?3 OFFSET ?4",
                     )?;
@@ -476,7 +496,7 @@ impl Storage {
             created_at_millis: now_epoch_millis(),
         };
         self.with_conn(|conn| {
-            conn.execute(
+            let res = conn.execute(
                 "INSERT INTO snippets (id, trigger_phrase, expansion, description, enabled, created_at_ms)
                  VALUES (?1, ?2, ?3, ?4, 1, ?5)",
                 params![
@@ -486,8 +506,19 @@ impl Storage {
                     snippet.description,
                     snippet.created_at_millis as i64,
                 ],
-            )?;
-            Ok(snippet)
+            );
+            match res {
+                Ok(_) => Ok(snippet),
+                Err(rusqlite::Error::SqliteFailure(err, _))
+                    if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    Err(StorageError::Conflict(format!(
+                        "snippet trigger `{}` already exists",
+                        snippet.trigger_phrase
+                    )))
+                }
+                Err(e) => Err(StorageError::Sql(e)),
+            }
         })
     }
 
@@ -678,7 +709,11 @@ impl Storage {
 
     pub fn delete_installed_model(&self, id: &str) -> Result<(), StorageError> {
         self.with_conn(|conn| {
-            conn.execute("DELETE FROM installed_models WHERE id = ?1", params![id])?;
+            let affected =
+                conn.execute("DELETE FROM installed_models WHERE id = ?1", params![id])?;
+            if affected == 0 {
+                return Err(StorageError::NotFound(id.to_owned()));
+            }
             Ok(())
         })
     }
@@ -705,7 +740,7 @@ fn row_to_history(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRecord> {
     })
 }
 
-fn sanitize_fts_query(raw: &str) -> String {
+fn sanitize_fts_query(raw: &str) -> Option<String> {
     let tokens: Vec<String> = raw
         .split_whitespace()
         .filter_map(|word| {
@@ -717,9 +752,9 @@ fn sanitize_fts_query(raw: &str) -> String {
         })
         .collect();
     if tokens.is_empty() {
-        "\"\"".to_owned()
+        None
     } else {
-        tokens.join(" AND ")
+        Some(tokens.join(" AND "))
     }
 }
 

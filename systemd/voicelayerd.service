@@ -10,10 +10,11 @@ EnvironmentFile=-%h/.config/voicelayer/voicelayerd.env
 ExecStart=%h/.local/bin/voicelayerd
 Restart=on-failure
 RestartSec=2
+RuntimeDirectory=voicelayer
+RuntimeDirectoryMode=0700
 NoNewPrivileges=true
-PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=%t/voicelayer %h/.local/share/voicelayer %h/.config/voicelayer
+ReadWritePaths=-%t/voicelayer -%h/.local/share/voicelayer -%h/.config/voicelayer
 
 [Install]
 WantedBy=default.target

@@ -262,6 +262,9 @@ pub async fn run_workflow(state: AppState, spec: WorkflowSpec) -> Result<Respons
                 while let Some(item) = stream.next().await {
                     match item {
                         Ok(token) => {
+                            if tx.is_closed() {
+                                return;
+                            }
                             full_text.push_str(&token);
                             state_task.events.publish(DaemonEvent::LlmToken {
                                 job_id,
@@ -274,8 +277,12 @@ pub async fn run_workflow(state: AppState, spec: WorkflowSpec) -> Result<Respons
                                 done: false,
                                 receipt: None,
                             };
-                            if let Ok(json) = serde_json::to_string(&frame) {
-                                let _ = tx.send(Ok(Event::default().event("delta").data(json)));
+                            if let Ok(json) = serde_json::to_string(&frame)
+                                && tx
+                                    .send(Ok(Event::default().event("delta").data(json)))
+                                    .is_err()
+                            {
+                                return;
                             }
                         }
                         Err(err) => {
@@ -337,6 +344,11 @@ pub async fn run_workflow(state: AppState, spec: WorkflowSpec) -> Result<Respons
                 }
                 return;
             }
+        }
+
+        // Do not persist or trigger host auto-injection if the SSE client disconnected.
+        if tx.is_closed() {
+            return;
         }
 
         let receipt = finalize_workflow(

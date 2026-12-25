@@ -106,8 +106,14 @@ const mockState: {
       default_output_language: null,
     },
     terminal: {
-      default_target: "terminal_bracketed_paste",
+      ptt_key: "space",
+      tmux_target_pane: null,
+      wezterm_target_pane_id: null,
+      kitty_match: null,
       default_stop_action: "inject",
+      copy_on_stop: false,
+      restore_clipboard_on_exit: true,
+      save_dir: null,
     },
   },
   models: [
@@ -282,6 +288,18 @@ export const vlBridge = {
     return () => {
       previewListeners.delete(cb);
     };
+  },
+
+  async subscribeQuickActionOpened(
+    cb: (ctx: FocusedAppContext | null) => void,
+  ): Promise<() => void> {
+    if (isTauriRuntime()) {
+      const { listen } = await import("@tauri-apps/api/event");
+      return listen<FocusedAppContext | null>("vl://quick-action-opened", (ev) =>
+        cb(ev.payload ?? null),
+      );
+    }
+    return () => {};
   },
 
   async getHealth(refresh = false): Promise<HealthResponse> {
@@ -563,6 +581,7 @@ export const vlBridge = {
     source_text: string;
     style: string;
     instruction?: string;
+    preset_id?: string;
   }): Promise<CompositionReceipt> {
     if (isTauriRuntime()) {
       return tauriInvoke("run_rewrite", { request: { ...req, stream: false } });

@@ -163,15 +163,20 @@ impl DaemonClient {
             let bytes = resp.into_body().collect().await?.to_bytes();
             return Err(api_error(status, &bytes));
         }
-        let mut buffer = String::new();
+        let mut raw_buf = Vec::<u8>::new();
         while let Some(frame) = resp.body_mut().frame().await {
             let frame = frame?;
             if let Some(chunk) = frame.data_ref() {
-                buffer.push_str(&String::from_utf8_lossy(chunk));
-                while let Some(idx) = buffer.find("\n\n") {
-                    let block = buffer[..idx].to_owned();
-                    buffer.drain(..idx + 2);
-                    if let Some(data) = extract_sse_data(&block)
+                raw_buf.extend_from_slice(chunk);
+                if raw_buf.len() > MAX_SSE_BUFFER_BYTES {
+                    return Err(ClientError::Api {
+                        status: 502,
+                        detail: "SSE frame exceeded maximum buffer size".to_owned(),
+                    });
+                }
+                while let Some(block) = take_next_sse_block(&mut raw_buf) {
+                    if let Ok(text) = String::from_utf8(block)
+                        && let Some(data) = extract_sse_data(&text)
                         && let Ok(delta) = serde_json::from_str::<WorkflowStreamDelta>(&data)
                         && tx.send(delta).is_err()
                     {
@@ -179,6 +184,13 @@ impl DaemonClient {
                     }
                 }
             }
+        }
+        if !raw_buf.is_empty()
+            && let Ok(text) = String::from_utf8(raw_buf)
+            && let Some(data) = extract_sse_data(&text)
+            && let Ok(delta) = serde_json::from_str::<WorkflowStreamDelta>(&data)
+        {
+            let _ = tx.send(delta);
         }
         Ok(())
     }
@@ -207,18 +219,22 @@ impl DaemonClient {
     }
 
     pub async fn pull_model(&self, model_id: &str) -> Result<ModelSpec, ClientError> {
-        self.post_empty(&format!("/v1/models/{model_id}/pull"))
+        self.post_empty(&format!("/v1/models/{}/pull", url_encode(model_id)))
             .await
     }
 
     pub async fn activate_model(&self, model_id: &str) -> Result<ModelSpec, ClientError> {
-        self.post_empty(&format!("/v1/models/{model_id}/activate"))
+        self.post_empty(&format!("/v1/models/{}/activate", url_encode(model_id)))
             .await
     }
 
     pub async fn delete_model(&self, model_id: &str) -> Result<(), ClientError> {
         let _: serde_json::Value = self
-            .send_json::<(), _>(Method::DELETE, &format!("/v1/models/{model_id}"), None)
+            .send_json::<(), _>(
+                Method::DELETE,
+                &format!("/v1/models/{}", url_encode(model_id)),
+                None,
+            )
             .await?;
         Ok(())
     }
@@ -266,7 +282,11 @@ impl DaemonClient {
 
     pub async fn delete_preset(&self, id: &str) -> Result<(), ClientError> {
         let _: serde_json::Value = self
-            .send_json::<(), _>(Method::DELETE, &format!("/v1/presets/{id}"), None)
+            .send_json::<(), _>(
+                Method::DELETE,
+                &format!("/v1/presets/{}", url_encode(id)),
+                None,
+            )
             .await?;
         Ok(())
     }
@@ -326,15 +346,20 @@ impl DaemonClient {
             return Err(api_error(status, &bytes));
         }
 
-        let mut buffer = String::new();
+        let mut raw_buf = Vec::<u8>::new();
         while let Some(frame) = resp.body_mut().frame().await {
             let frame = frame?;
             if let Some(chunk) = frame.data_ref() {
-                buffer.push_str(&String::from_utf8_lossy(chunk));
-                while let Some(idx) = buffer.find("\n\n") {
-                    let block = buffer[..idx].to_owned();
-                    buffer.drain(..idx + 2);
-                    if let Some(data) = extract_sse_data(&block)
+                raw_buf.extend_from_slice(chunk);
+                if raw_buf.len() > MAX_SSE_BUFFER_BYTES {
+                    return Err(ClientError::Api {
+                        status: 502,
+                        detail: "SSE event exceeded maximum buffer size".to_owned(),
+                    });
+                }
+                while let Some(block) = take_next_sse_block(&mut raw_buf) {
+                    if let Ok(text) = String::from_utf8(block)
+                        && let Some(data) = extract_sse_data(&text)
                         && let Ok(envelope) = serde_json::from_str::<EventEnvelope>(&data)
                         && tx.send(envelope).is_err()
                     {
@@ -342,6 +367,13 @@ impl DaemonClient {
                     }
                 }
             }
+        }
+        if !raw_buf.is_empty()
+            && let Ok(text) = String::from_utf8(raw_buf)
+            && let Some(data) = extract_sse_data(&text)
+            && let Ok(envelope) = serde_json::from_str::<EventEnvelope>(&data)
+        {
+            let _ = tx.send(envelope);
         }
         Ok(())
     }
@@ -445,6 +477,32 @@ fn extract_sse_data(block: &str) -> Option<String> {
     }
 }
 
+const MAX_SSE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+
+/// Extract the next complete SSE block delimited by `\n\n` or `\r\n\r\n` without breaking UTF-8.
+fn take_next_sse_block(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
+    let mut i = 0;
+    while i + 1 < buf.len() {
+        if buf[i] == b'\n' && buf[i + 1] == b'\n' {
+            let block = buf[..i].to_vec();
+            buf.drain(..i + 2);
+            return Some(block);
+        }
+        if i + 3 < buf.len()
+            && buf[i] == b'\r'
+            && buf[i + 1] == b'\n'
+            && buf[i + 2] == b'\r'
+            && buf[i + 3] == b'\n'
+        {
+            let block = buf[..i].to_vec();
+            buf.drain(..i + 4);
+            return Some(block);
+        }
+        i += 1;
+    }
+    None
+}
+
 fn url_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
@@ -455,4 +513,25 @@ fn url_encode(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sse_byte_framer_preserves_split_multibyte_utf8_and_crlf() {
+        let payload = "data: {\"text\":\"你好世界\"}\r\n\r\n".as_bytes();
+        let split_at = 17;
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&payload[..split_at]);
+        assert!(take_next_sse_block(&mut buf).is_none());
+        buf.extend_from_slice(&payload[split_at..]);
+        let block = take_next_sse_block(&mut buf).unwrap();
+        let text = String::from_utf8(block).unwrap();
+        assert_eq!(
+            extract_sse_data(&text).as_deref(),
+            Some("{\"text\":\"你好世界\"}")
+        );
+    }
 }

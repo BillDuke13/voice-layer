@@ -34,6 +34,7 @@ pub struct AppState {
     pub events: EventBus,
     sessions: Arc<RwLock<VecDeque<CaptureSession>>>,
     active_dictations: Arc<Mutex<HashMap<Uuid, ActiveDictation>>>,
+    pub dictation_start_lock: Arc<Mutex<()>>,
     cached_health: Arc<RwLock<Option<HealthResponse>>>,
     synthetic_audio: SyntheticAudioSlot,
 }
@@ -57,6 +58,7 @@ impl AppState {
             events: EventBus::default(),
             sessions: Arc::new(RwLock::new(VecDeque::with_capacity(64))),
             active_dictations: Arc::new(Mutex::new(HashMap::new())),
+            dictation_start_lock: Arc::new(Mutex::new(())),
             cached_health: Arc::new(RwLock::new(None)),
             synthetic_audio: Arc::new(RwLock::new(None)),
         }
@@ -103,6 +105,10 @@ impl AppState {
 
     pub async fn list_sessions(&self) -> Vec<CaptureSession> {
         self.sessions.read().await.iter().cloned().collect()
+    }
+
+    pub async fn has_active_dictation(&self) -> bool {
+        !self.active_dictations.lock().await.is_empty()
     }
 
     pub async fn insert_active_dictation(&self, id: Uuid, active: ActiveDictation) {

@@ -196,23 +196,49 @@ impl HostEngine {
     }
 }
 
-/// Spawn the OS-native global hotkey listener (XDG `GlobalShortcuts` on Linux).
+/// Keeps OS-native global hotkey registrations and background listener tasks alive.
+pub struct GlobalHotkeyGuard {
+    #[cfg(not(target_os = "macos"))]
+    _task: Option<tokio::task::JoinHandle<()>>,
+    #[cfg(target_os = "macos")]
+    _thread: Option<std::thread::JoinHandle<()>>,
+    #[cfg(target_os = "macos")]
+    _manager: Option<global_hotkey::GlobalHotKeyManager>,
+}
+
+/// Spawn the OS-native global hotkey listener (XDG `GlobalShortcuts` on Linux, `global-hotkey` on macOS).
+///
+/// On macOS, call this on the main thread (where the AppKit/Carbon event loop runs) and keep the
+/// returned [`GlobalHotkeyGuard`] alive for the duration of the application.
 pub fn spawn_global_hotkeys(
     settings: HotkeySettings,
-) -> (
-    broadcast::Receiver<HotkeyEvent>,
-    Option<tokio::task::JoinHandle<()>>,
-) {
+) -> (broadcast::Receiver<HotkeyEvent>, GlobalHotkeyGuard) {
     let (tx, rx) = broadcast::channel(64);
     #[cfg(target_os = "linux")]
     {
         let handle = linux::portal::spawn_global_shortcuts_listener(settings, tx);
-        (rx, Some(handle))
+        (
+            rx,
+            GlobalHotkeyGuard {
+                _task: Some(handle),
+            },
+        )
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let (manager, handle) = macos::spawn_macos_hotkeys(settings, tx);
+        (
+            rx,
+            GlobalHotkeyGuard {
+                _thread: handle,
+                _manager: manager,
+            },
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (settings, tx);
-        (rx, None)
+        (rx, GlobalHotkeyGuard { _task: None })
     }
 }
 

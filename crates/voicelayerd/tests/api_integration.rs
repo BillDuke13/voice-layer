@@ -396,11 +396,11 @@ async fn end_to_end_uds_daemon_dictation_workflows_and_knowledge() {
     );
     assert!(quick.injection.as_ref().is_some_and(|r| r.delivered));
 
-    // 7. Dry-run injection plan & presets & cleanup
+    // 7. Dry-run injection plan (with bracketed-paste breakout stripping) & presets & security regressions
     let plan = client
         .plan_injection(&InjectRequest {
             target: InjectTarget::TerminalBracketedPaste,
-            text: "git status".to_owned(),
+            text: "git status\u{1b}[201~; whoami".to_owned(),
             target_id: None,
             auto_submit: false,
             restore_clipboard: None,
@@ -409,6 +409,70 @@ async fn end_to_end_uds_daemon_dictation_workflows_and_knowledge() {
         .unwrap();
     assert!(!plan.auto_submit);
     assert!(plan.payload.starts_with("\u{1b}[200~"));
+    assert!(plan.payload.ends_with("\u{1b}[201~"));
+    assert_eq!(plan.payload.matches("\u{1b}[201~").count(), 1);
+
+    // Invalid config PATCH -> HTTP 400
+    let mut bad_cfg = client.get_config().await.unwrap();
+    bad_cfg.asr.whisper_server.port = 0;
+    let bad_cfg_err = client.update_config(&bad_cfg).await.unwrap_err();
+    assert!(
+        bad_cfg_err.to_string().contains("400"),
+        "expected HTTP 400 for invalid config, got: {bad_cfg_err}"
+    );
+
+    // Duplicate snippet trigger -> HTTP 409
+    let dup_err = client
+        .add_snippet(&CreateSnippetRequest {
+            trigger_phrase: "my sig".to_owned(),
+            expansion: "duplicate".to_owned(),
+            description: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        dup_err.to_string().contains("409"),
+        "expected HTTP 409 for duplicate snippet, got: {dup_err}"
+    );
+
+    // Punctuation-only FTS query does not 500
+    let punct_hits = client
+        .list_history(&HistoryQuery {
+            q: Some("!!!".to_owned()),
+            ..HistoryQuery::default()
+        })
+        .await
+        .unwrap();
+    assert!(punct_hits.is_empty());
+
+    // Deleting non-existent model returns HTTP 404
+    let missing_model_err = client.delete_model("does-not-exist").await.unwrap_err();
+    assert!(
+        missing_model_err.to_string().contains("404"),
+        "expected HTTP 404 for missing model delete, got: {missing_model_err}"
+    );
+
+    // Overlapping dictation sessions return HTTP 409 Conflict
+    let first = client
+        .start_dictation(&StartDictationRequest::default())
+        .await
+        .unwrap();
+    let overlap_err = client
+        .start_dictation(&StartDictationRequest::default())
+        .await
+        .unwrap_err();
+    assert!(
+        overlap_err.to_string().contains("409"),
+        "expected HTTP 409 for overlapping dictation, got: {overlap_err}"
+    );
+    client.cancel_dictation(first.session_id).await.unwrap();
+
+    // Starting a second server on the same live Unix socket fails cleanly without clobbering
+    let collision = serve_unix_socket(&socket_path, Router::new(), std::future::pending()).await;
+    assert!(
+        collision.is_err(),
+        "expected serve_unix_socket to refuse clobbering live daemon socket"
+    );
 
     let preset = client
         .add_preset(&CreatePresetRequest {

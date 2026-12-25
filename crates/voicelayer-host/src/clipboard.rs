@@ -108,7 +108,9 @@ pub async fn probe_clipboard_available() -> bool {
 pub async fn snapshot_clipboard() -> ClipboardSnapshot {
     #[cfg(target_os = "macos")]
     {
-        if let Ok(items) = crate::macos::snapshot_pasteboard_items() {
+        if let Ok(Ok(items)) =
+            tokio::task::spawn_blocking(crate::macos::snapshot_pasteboard_items).await
+        {
             return ClipboardSnapshot::MacPasteboard(items);
         }
     }
@@ -122,7 +124,11 @@ pub async fn snapshot_clipboard() -> ClipboardSnapshot {
 pub async fn stage_transient_text(text: &str) -> Result<(), HostError> {
     #[cfg(target_os = "macos")]
     {
-        if crate::macos::write_transient_pasteboard(text).is_ok() {
+        let owned = text.to_owned();
+        if let Ok(Ok(())) =
+            tokio::task::spawn_blocking(move || crate::macos::write_transient_pasteboard(&owned))
+                .await
+        {
             return Ok(());
         }
     }
@@ -152,7 +158,11 @@ pub async fn restore_clipboard_if_unchanged(
         ClipboardSnapshot::Text(previous) => write_clipboard_text(&previous).await.is_ok(),
         #[cfg(target_os = "macos")]
         ClipboardSnapshot::MacPasteboard(items) => {
-            crate::macos::restore_pasteboard_items(&items).is_ok()
+            tokio::task::spawn_blocking(move || crate::macos::restore_pasteboard_items(&items))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .is_some()
         }
         ClipboardSnapshot::Empty => false,
     }

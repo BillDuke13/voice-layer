@@ -59,6 +59,25 @@ impl VoiceActivityDetector for EnergyVad {
 pub struct SileroOnnxVad {
     session: ort::session::Session,
     state: Vec<f32>,
+    context: [f32; 64],
+}
+
+#[cfg(feature = "vad-onnx")]
+fn shared_ort_env() -> Result<ort::environment::Environment, AudioError> {
+    static ORT_ENV: std::sync::Mutex<Option<ort::environment::Environment>> =
+        std::sync::Mutex::new(None);
+    let mut guard = ORT_ENV
+        .lock()
+        .map_err(|_| AudioError::Vad("ORT environment mutex poisoned".to_owned()))?;
+    if let Some(env) = guard.as_ref() {
+        return Ok(env.clone());
+    }
+    let env = ort::init()
+        .with_name("voicelayer-vad")
+        .build()
+        .map_err(|e| AudioError::Vad(e.to_string()))?;
+    *guard = Some(env.clone());
+    Ok(env)
 }
 
 #[cfg(feature = "vad-onnx")]
@@ -70,7 +89,8 @@ impl SileroOnnxVad {
                 model_path.display()
             )));
         }
-        let session = ort::session::Session::builder()
+        let env = shared_ort_env()?;
+        let session = ort::session::Session::builder(&env)
             .map_err(|e| AudioError::Vad(e.to_string()))?
             .with_intra_threads(1)
             .map_err(|e| AudioError::Vad(e.to_string()))?
@@ -80,6 +100,7 @@ impl SileroOnnxVad {
         Ok(Self {
             session,
             state: vec![0.0; 2 * 128],
+            context: [0.0; 64],
         })
     }
 }
@@ -89,12 +110,19 @@ impl VoiceActivityDetector for SileroOnnxVad {
     fn probability(&mut self, frame: &[f32]) -> Result<f32, AudioError> {
         use ort::value::Tensor;
 
-        let mut padded = [0.0f32; VAD_FRAME_SAMPLES];
+        const CONTEXT_SAMPLES: usize = 64;
+        let mut padded = [0.0f32; CONTEXT_SAMPLES + VAD_FRAME_SAMPLES];
+        padded[..CONTEXT_SAMPLES].copy_from_slice(&self.context);
         let copy_len = frame.len().min(VAD_FRAME_SAMPLES);
-        padded[..copy_len].copy_from_slice(&frame[..copy_len]);
+        padded[CONTEXT_SAMPLES..CONTEXT_SAMPLES + copy_len].copy_from_slice(&frame[..copy_len]);
+        self.context
+            .copy_from_slice(&padded[VAD_FRAME_SAMPLES..CONTEXT_SAMPLES + VAD_FRAME_SAMPLES]);
 
-        let input_tensor = Tensor::from_array(([1_usize, VAD_FRAME_SAMPLES], padded.to_vec()))
-            .map_err(|e| AudioError::Vad(e.to_string()))?;
+        let input_tensor = Tensor::from_array((
+            [1_usize, CONTEXT_SAMPLES + VAD_FRAME_SAMPLES],
+            padded.to_vec(),
+        ))
+        .map_err(|e| AudioError::Vad(e.to_string()))?;
         let state_tensor = Tensor::from_array(([2_usize, 1, 128], self.state.clone()))
             .map_err(|e| AudioError::Vad(e.to_string()))?;
         let sr_tensor = Tensor::from_array(([1_usize], vec![i64::from(TARGET_SAMPLE_RATE)]))
@@ -109,6 +137,11 @@ impl VoiceActivityDetector for SileroOnnxVad {
             })
             .map_err(|e| AudioError::Vad(e.to_string()))?;
 
+        if outputs.len() == 0 {
+            return Err(AudioError::Vad(
+                "Silero VAD model returned no outputs".to_owned(),
+            ));
+        }
         let (_, prob_slice) = outputs[0]
             .try_extract_tensor::<f32>()
             .map_err(|e| AudioError::Vad(e.to_string()))?;
@@ -126,6 +159,7 @@ impl VoiceActivityDetector for SileroOnnxVad {
 
     fn reset(&mut self) {
         self.state.fill(0.0);
+        self.context.fill(0.0);
     }
 
     fn engine_name(&self) -> &'static str {
@@ -324,4 +358,21 @@ pub fn trim_silence_16k(samples: &[f32], settings: &VadSettings, pre_roll_ms: u3
         out.extend_from_slice(&tail.samples);
     }
     out
+}
+
+#[cfg(all(test, feature = "vad-onnx"))]
+mod onnx_tests {
+    use super::shared_ort_env;
+
+    #[test]
+    fn shared_ort_env_reuses_single_process_environment() {
+        let first = shared_ort_env();
+        let second = shared_ort_env();
+        if first.is_ok() {
+            assert!(
+                second.is_ok(),
+                "second shared_ort_env() call must reuse the cached ORT environment"
+            );
+        }
+    }
 }

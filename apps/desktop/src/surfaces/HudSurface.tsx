@@ -11,40 +11,65 @@ export function HudSurface() {
 
   useEffect(() => {
     document.body.classList.add("vl-transparent");
+    let disposed = false;
     let unlisten: (() => void) | undefined;
-    vlBridge.subscribeEvents((ev) => {
-      if (ev.event_type === "dictation_session_started") {
-        setSessionId(ev.session_id);
-        setPartial("Listening...");
-      } else if (ev.event_type === "audio_level") {
-        setBands(ev.bands);
-        setSpeechActive(ev.speech_active);
-      } else if (ev.event_type === "transcript_delta") {
-        setPartial(ev.chunk.text);
-      } else if (ev.event_type === "dictation_completed" || ev.event_type === "dictation_cancelled") {
-        setSessionId(null);
-      }
-    }).then((fn) => {
-      unlisten = fn;
-    });
+    vlBridge
+      .subscribeEvents((ev) => {
+        if (disposed) return;
+        if (ev.event_type === "dictation_session_started") {
+          setSessionId(ev.session_id);
+          setPartial("Listening...");
+        } else if (ev.event_type === "audio_level") {
+          setBands(ev.bands);
+          setSpeechActive(ev.speech_active);
+        } else if (ev.event_type === "transcript_delta") {
+          setPartial(ev.chunk.text);
+        } else if (
+          ev.event_type === "dictation_completed" ||
+          ev.event_type === "dictation_cancelled" ||
+          ev.event_type === "dictation_failed"
+        ) {
+          setSessionId(null);
+        }
+      })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      });
     return () => {
+      disposed = true;
       document.body.classList.remove("vl-transparent");
       unlisten?.();
     };
   }, []);
 
   const handleStop = async () => {
-    if (sessionId) {
-      await vlBridge.stopDictation(sessionId, true);
+    try {
+      if (sessionId) {
+        await vlBridge.stopDictation(sessionId, true);
+      }
+    } catch {
+      // Ensure HUD always closes even if the session already ended or daemon restarted.
+    } finally {
+      setSessionId(null);
+      await vlBridge.hideHud();
     }
-    await vlBridge.hideHud();
   };
 
   const handleCancel = async () => {
-    if (sessionId) {
-      await vlBridge.cancelDictation(sessionId);
+    try {
+      if (sessionId) {
+        await vlBridge.cancelDictation(sessionId);
+      }
+    } catch {
+      // Ensure HUD always closes cleanly.
+    } finally {
+      setSessionId(null);
+      await vlBridge.hideHud();
     }
-    await vlBridge.hideHud();
   };
 
   return (
@@ -74,8 +99,9 @@ export function HudSurface() {
           <button
             id="hud-stop-btn"
             type="button"
-            onClick={handleStop}
+            onClick={() => void handleStop()}
             title="Stop & inject"
+            aria-label="Stop and inject"
             className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300 transition hover:bg-emerald-500/30"
           >
             <Square className="h-3.5 w-3.5 fill-current" />
@@ -83,8 +109,9 @@ export function HudSurface() {
           <button
             id="hud-cancel-btn"
             type="button"
-            onClick={handleCancel}
+            onClick={() => void handleCancel()}
             title="Cancel dictation"
+            aria-label="Cancel dictation"
             className="flex h-8 w-8 items-center justify-center rounded-full bg-white/5 text-slate-300 transition hover:bg-white/10"
           >
             <X className="h-4 w-4" />

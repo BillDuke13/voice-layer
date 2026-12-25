@@ -425,6 +425,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CaptureSession'
+        '409':
+          description: Another dictation session is already active
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '503':
           description: Audio input or ASR provider unavailable
           content:
@@ -522,6 +528,12 @@ paths:
                 $ref: '#/components/schemas/Snippet'
         '400':
           description: Invalid snippet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Duplicate snippet trigger phrase
           content:
             application/json:
               schema:

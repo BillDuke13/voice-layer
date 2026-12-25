@@ -159,17 +159,33 @@ async fn dispatch_paste_keysyms(
             .map_err(|e| HostError::Portal(format!("keysym release {sym:#x} failed: {e}")))
     };
 
-    press(XK_CONTROL_L).await?;
-    if is_terminal {
-        press(XK_SHIFT_L).await?;
+    let mut pressed = Vec::<i32>::with_capacity(3);
+    let result: Result<(), HostError> = async {
+        press(XK_CONTROL_L).await?;
+        pressed.push(XK_CONTROL_L);
+        if is_terminal {
+            press(XK_SHIFT_L).await?;
+            pressed.push(XK_SHIFT_L);
+        }
+        press(XK_V).await?;
+        pressed.push(XK_V);
+        tokio::time::sleep(Duration::from_millis(12)).await;
+        Ok(())
     }
-    press(XK_V).await?;
-    tokio::time::sleep(Duration::from_millis(12)).await;
-    release(XK_V).await?;
-    if is_terminal {
-        release(XK_SHIFT_L).await?;
+    .await;
+
+    let mut release_err: Option<HostError> = None;
+    for sym in pressed.into_iter().rev() {
+        if let Err(err) = release(sym).await
+            && release_err.is_none()
+        {
+            release_err = Some(err);
+        }
     }
-    release(XK_CONTROL_L).await?;
+    result?;
+    if let Some(err) = release_err {
+        return Err(err);
+    }
     Ok(())
 }
 

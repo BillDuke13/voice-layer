@@ -1,5 +1,5 @@
 //! Pluggable pure-Rust ASR & LLM inference engine, deterministic post-processing,
-//! hardware accelerator detection, and SHA-256 verified model management.
+//! hardware accelerator detection, and SHA-256 checksum-tracked model management.
 
 pub mod asr;
 pub mod llm;
@@ -33,6 +33,7 @@ pub struct BuiltinEngines {
     pub registry: ProviderRegistry,
     pub whisper_server: Arc<WhisperServerAsrEngine>,
     pub openai_asr: Arc<OpenAiHttpAsrEngine>,
+    pub native_whisper: Arc<NativeWhisperAsrEngine>,
     pub openai_llm: Arc<OpenAiCompatibleLlm>,
 }
 
@@ -44,6 +45,15 @@ impl BuiltinEngines {
             config.asr.whisper_server.clone(),
         ));
         let openai_asr = Arc::new(OpenAiHttpAsrEngine::new(config.asr.openai_http.clone()));
+        let native_whisper = Arc::new(NativeWhisperAsrEngine::new(
+            models.clone(),
+            config
+                .asr
+                .whisper_server
+                .model_path
+                .as_deref()
+                .map(PathBuf::from),
+        ));
         let openai_llm = Arc::new(OpenAiCompatibleLlm::new(config.llm.clone()));
 
         registry.register_asr(whisper_server.clone()).await;
@@ -55,25 +65,16 @@ impl BuiltinEngines {
             .register_asr(Arc::new(NativeOnnxAsrEngine::sensevoice(models.clone())))
             .await;
         registry
-            .register_asr(Arc::new(NativeOnnxAsrEngine::moonshine(models.clone())))
+            .register_asr(Arc::new(NativeOnnxAsrEngine::moonshine(models)))
             .await;
-        registry
-            .register_asr(Arc::new(NativeWhisperAsrEngine::new(
-                models,
-                config
-                    .asr
-                    .whisper_server
-                    .model_path
-                    .as_deref()
-                    .map(PathBuf::from),
-            )))
-            .await;
+        registry.register_asr(native_whisper.clone()).await;
         registry.register_llm(openai_llm.clone()).await;
 
         Self {
             registry,
             whisper_server,
             openai_asr,
+            native_whisper,
             openai_llm,
         }
     }
@@ -87,6 +88,16 @@ impl BuiltinEngines {
             .await;
         self.openai_asr
             .update_settings(config.asr.openai_http.clone())
+            .await;
+        self.native_whisper
+            .update_configured_path(
+                config
+                    .asr
+                    .whisper_server
+                    .model_path
+                    .as_deref()
+                    .map(PathBuf::from),
+            )
             .await;
         self.openai_llm.update_settings(config.llm.clone()).await;
     }

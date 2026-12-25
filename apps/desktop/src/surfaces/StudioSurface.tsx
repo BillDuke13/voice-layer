@@ -16,7 +16,7 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Waveform } from "../components/Waveform";
 import { isTauriRuntime, vlBridge } from "../lib/bridge";
 import type {
@@ -50,6 +50,11 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1_000).toFixed(0)} KB`;
 }
 
+function errorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
+
 export function StudioSurface() {
   const [tab, setTab] = useState<TabId>("dictation");
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -64,6 +69,7 @@ export function StudioSurface() {
 
   // Dictation state
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const activeSessionRef = useRef<string | null>(null);
   const [bands, setBands] = useState<number[]>([0.12, 0.14, 0.16, 0.18, 0.18, 0.16, 0.14, 0.12]);
   const [peakDb, setPeakDb] = useState(-60);
   const [speechActive, setSpeechActive] = useState(false);
@@ -74,6 +80,8 @@ export function StudioSurface() {
 
   // Workflow workbench state
   const [wfKind, setWfKind] = useState<"compose" | "rewrite" | "translate">("compose");
+  const [wfArchetype, setWfArchetype] = useState("email");
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [wfInput, setWfInput] = useState("");
   const [wfStyle, setWfStyle] = useState("more_technical");
   const [wfLang, setWfLang] = useState("English");
@@ -90,101 +98,168 @@ export function StudioSurface() {
   const [historyQuery, setHistoryQuery] = useState("");
   const [historyMode, setHistoryMode] = useState("");
 
-  // Model download state
+  // Model download/mutation state
   const [pullProgress, setPullProgress] = useState<Record<string, string>>({});
+  const [busyModelId, setBusyModelId] = useState<string | null>(null);
+
+  useEffect(() => {
+    activeSessionRef.current = activeSessionId;
+  }, [activeSessionId]);
 
   const flash = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
+    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3600);
   }, []);
 
   const hydrate = useCallback(async () => {
-    const [h, d, c, m, v, s, p, hist] = await Promise.all([
-      vlBridge.getHealth(false),
-      vlBridge.listAudioDevices(),
-      vlBridge.getConfig(),
-      vlBridge.listModels(),
-      vlBridge.listVocabulary(),
-      vlBridge.listSnippets(),
-      vlBridge.listPresets(),
-      vlBridge.listHistory(),
-    ]);
-    setHealth(h);
-    setDevices(d);
-    setConfig(c);
-    setModels(m);
-    setVocab(v);
-    setSnippets(s);
-    setPresets(p);
-    setHistory(hist);
-  }, []);
+    try {
+      const [h, d, c, m, v, s, p, hist] = await Promise.all([
+        vlBridge.getHealth(false),
+        vlBridge.listAudioDevices(),
+        vlBridge.getConfig(),
+        vlBridge.listModels(),
+        vlBridge.listVocabulary(),
+        vlBridge.listSnippets(),
+        vlBridge.listPresets(),
+        vlBridge.listHistory(),
+      ]);
+      setHealth(h);
+      setDevices(d);
+      setConfig(c);
+      setModels(m);
+      setVocab(v);
+      setSnippets(s);
+      setPresets(p);
+      setHistory(hist);
+    } catch (err) {
+      flash(`Daemon connection error: ${errorMessage(err)}`);
+    }
+  }, [flash]);
 
   useEffect(() => {
     void hydrate();
+    let disposed = false;
     let unlisten: (() => void) | undefined;
-    vlBridge.subscribeEvents((ev) => {
-      if (ev.event_type === "audio_level") {
-        setBands(ev.bands);
-        setPeakDb(ev.peak_db);
-        setSpeechActive(ev.speech_active);
-      } else if (ev.event_type === "transcript_delta") {
-        setTranscript((prev) => (prev ? `${prev} ${ev.chunk.text}` : ev.chunk.text));
-      } else if (ev.event_type === "dictation_completed") {
-        setTranscript(ev.text);
-        setActiveSessionId(null);
-        setSpeechActive(false);
-        void vlBridge.listHistory().then(setHistory);
-      } else if (ev.event_type === "dictation_cancelled") {
-        setActiveSessionId(null);
-        setSpeechActive(false);
-      } else if (ev.event_type === "model_download_progress") {
-        const pct =
-          ev.total_bytes && ev.total_bytes > 0
-            ? `${Math.round((ev.downloaded_bytes / ev.total_bytes) * 100)}%`
-            : `${formatBytes(ev.downloaded_bytes)}`;
-        setPullProgress((prev) => ({ ...prev, [ev.model_id]: `${ev.stage} (${pct})` }));
-      }
-    }).then((fn) => {
-      unlisten = fn;
-    });
-    return () => unlisten?.();
-  }, [hydrate]);
+    vlBridge
+      .subscribeEvents((ev) => {
+        if (disposed) return;
+        if (ev.event_type === "dictation_session_started") {
+          activeSessionRef.current = ev.session_id;
+          setActiveSessionId(ev.session_id);
+        } else if (ev.event_type === "audio_level") {
+          if (!activeSessionRef.current || ev.session_id === activeSessionRef.current) {
+            setBands(ev.bands);
+            setPeakDb(ev.peak_db);
+            setSpeechActive(ev.speech_active);
+          }
+        } else if (ev.event_type === "transcript_delta") {
+          if (!activeSessionRef.current || ev.chunk.session_id === activeSessionRef.current) {
+            setTranscript((prev) => (prev ? `${prev} ${ev.chunk.text}` : ev.chunk.text));
+          }
+        } else if (ev.event_type === "dictation_completed") {
+          setTranscript(ev.text);
+          activeSessionRef.current = null;
+          setActiveSessionId(null);
+          setSpeechActive(false);
+          void vlBridge
+            .listHistory()
+            .then((rows) => {
+              if (!disposed) setHistory(rows);
+            })
+            .catch(() => {});
+        } else if (ev.event_type === "dictation_cancelled") {
+          activeSessionRef.current = null;
+          setActiveSessionId(null);
+          setSpeechActive(false);
+        } else if (ev.event_type === "dictation_failed") {
+          activeSessionRef.current = null;
+          setActiveSessionId(null);
+          setSpeechActive(false);
+          flash(`Dictation failed: ${ev.detail}`);
+        } else if (ev.event_type === "config_updated") {
+          void vlBridge
+            .getConfig()
+            .then((cfg) => {
+              if (!disposed) setConfig(cfg);
+            })
+            .catch(() => {});
+        } else if (ev.event_type === "model_download_progress") {
+          const pct =
+            ev.total_bytes && ev.total_bytes > 0
+              ? `${Math.round((ev.downloaded_bytes / ev.total_bytes) * 100)}%`
+              : `${formatBytes(ev.downloaded_bytes)}`;
+          setPullProgress((prev) => ({ ...prev, [ev.model_id]: `${ev.stage} (${pct})` }));
+        }
+      })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [hydrate, flash]);
 
   useEffect(() => {
+    let cancelled = false;
     const timer = window.setTimeout(() => {
-      void vlBridge.listHistory(historyQuery, historyMode).then(setHistory);
+      void vlBridge
+        .listHistory(historyQuery, historyMode)
+        .then((rows) => {
+          if (!cancelled) setHistory(rows);
+        })
+        .catch((err) => {
+          if (!cancelled) flash(`History query failed: ${errorMessage(err)}`);
+        });
     }, 120);
-    return () => window.clearTimeout(timer);
-  }, [historyQuery, historyMode]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [historyQuery, historyMode, flash]);
 
   const toggleRecording = async () => {
-    if (activeSessionId) {
-      const res = await vlBridge.stopDictation(activeSessionId, autoInject);
-      setTranscript(res.transcription.text);
-      setActiveSessionId(null);
-      setSpeechActive(false);
-      flash(
-        res.injection?.delivered
-          ? `Injected ${res.injection.chars_injected} chars via ${res.injection.method}`
-          : `Captured ${res.transcription.text.length} chars`,
-      );
-      setHistory(await vlBridge.listHistory(historyQuery, historyMode));
-    } else {
-      setTranscript("");
-      const segmentation: SegmentationMode =
-        segMode === "fixed" ? { mode: "fixed", segment_secs: 10 } : { mode: segMode };
-      const session = await vlBridge.startDictation({
-        segmentation,
-        auto_inject: autoInject,
-      });
-      setActiveSessionId(session.session_id);
+    try {
+      if (activeSessionId) {
+        const res = await vlBridge.stopDictation(activeSessionId, autoInject);
+        setTranscript(res.transcription.text);
+        activeSessionRef.current = null;
+        setActiveSessionId(null);
+        setSpeechActive(false);
+        flash(
+          res.injection?.delivered
+            ? `Injected ${res.injection.chars_injected} chars via ${res.injection.method}`
+            : `Captured ${res.transcription.text.length} chars`,
+        );
+        setHistory(await vlBridge.listHistory(historyQuery, historyMode));
+      } else {
+        setTranscript("");
+        const segmentation: SegmentationMode =
+          segMode === "fixed" ? { mode: "fixed", segment_secs: 10 } : { mode: segMode };
+        const session = await vlBridge.startDictation({
+          segmentation,
+          auto_inject: autoInject,
+        });
+        activeSessionRef.current = session.session_id;
+        setActiveSessionId(session.session_id);
+      }
+    } catch (err) {
+      flash(`Dictation error: ${errorMessage(err)}`);
     }
   };
 
   const handleInject = async (text: string, target: InjectTarget = injectTarget) => {
     if (!text.trim()) return;
-    const receipt = await vlBridge.executeInjection(text, target);
-    flash(`Delivered ${receipt.chars_injected} chars via ${receipt.method}`);
+    try {
+      const receipt = await vlBridge.executeInjection(text, target);
+      flash(`Delivered ${receipt.chars_injected} chars via ${receipt.method}`);
+    } catch (err) {
+      flash(`Injection failed: ${errorMessage(err)}`);
+    }
   };
 
   const handleRunWorkflow = async () => {
@@ -193,15 +268,25 @@ export function StudioSurface() {
     try {
       const receipt =
         wfKind === "compose"
-          ? await vlBridge.runCompose({ spoken_prompt: wfInput, archetype: "email" })
+          ? await vlBridge.runCompose({
+              spoken_prompt: wfInput,
+              archetype: wfArchetype,
+              preset_id: selectedPresetId ?? undefined,
+            })
           : wfKind === "rewrite"
-            ? await vlBridge.runRewrite({ source_text: wfInput, style: wfStyle })
+            ? await vlBridge.runRewrite({
+                source_text: wfInput,
+                style: wfStyle,
+                preset_id: selectedPresetId ?? undefined,
+              })
             : await vlBridge.runTranslate({
                 source_text: wfInput,
                 target_language: wfLang,
                 preserve_formatting: true,
               });
       setWfOutput(receipt.preview.generated_text ?? receipt.preview.notes.join("\n"));
+    } catch (err) {
+      flash(`Workflow failed: ${errorMessage(err)}`);
     } finally {
       setWfBusy(false);
     }
@@ -209,9 +294,13 @@ export function StudioSurface() {
 
   const handleSaveConfig = async () => {
     if (!config) return;
-    const saved = await vlBridge.updateConfig(config);
-    setConfig(saved);
-    flash("Configuration saved and hot-reloaded");
+    try {
+      const saved = await vlBridge.updateConfig(config);
+      setConfig(saved);
+      flash("Configuration saved and hot-reloaded");
+    } catch (err) {
+      flash(`Failed to save configuration: ${errorMessage(err)}`);
+    }
   };
 
   return (
@@ -289,8 +378,12 @@ export function StudioSurface() {
                 id="btn-paste-last"
                 type="button"
                 onClick={async () => {
-                  const r = await vlBridge.pasteLast();
-                  flash(`Pasted last transcript (${r.chars_injected} chars via ${r.method})`);
+                  try {
+                    const r = await vlBridge.pasteLast();
+                    flash(`Pasted last transcript (${r.chars_injected} chars via ${r.method})`);
+                  } catch (err) {
+                    flash(`Paste Last failed: ${errorMessage(err)}`);
+                  }
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10"
               >
@@ -449,7 +542,10 @@ export function StudioSurface() {
                 <button
                   key={kind}
                   type="button"
-                  onClick={() => setWfKind(kind)}
+                  onClick={() => {
+                    setWfKind(kind);
+                    setSelectedPresetId(null);
+                  }}
                   className={`rounded-lg px-3.5 py-1.5 text-xs font-medium capitalize transition ${
                     wfKind === kind
                       ? "bg-emerald-500 text-slate-950"
@@ -465,16 +561,43 @@ export function StudioSurface() {
               <div className="flex flex-wrap items-center gap-2">
                 {presets
                   .filter((p) => p.kind === wfKind)
-                  .map((p) => (
-                    <span
-                      key={p.id}
-                      className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-1 text-[11px] text-slate-300"
-                    >
-                      {p.name}
-                    </span>
-                  ))}
+                  .map((p) => {
+                    const active = selectedPresetId === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setSelectedPresetId(active ? null : p.id)}
+                        className={`rounded-md border px-2.5 py-1 text-[11px] transition ${
+                          active
+                            ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
+                            : "border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/10"
+                        }`}
+                      >
+                        {p.name}
+                      </button>
+                    );
+                  })}
+                {wfKind === "compose" && (
+                  <select
+                    aria-label="Compose archetype"
+                    value={wfArchetype}
+                    onChange={(e) => setWfArchetype(e.target.value)}
+                    className="ml-auto rounded-lg border border-white/10 bg-[#1c222b] px-2.5 py-1 text-xs text-slate-200"
+                  >
+                    <option value="email">Email</option>
+                    <option value="issue">GitHub Issue</option>
+                    <option value="pull_request_description">PR Description</option>
+                    <option value="daily_report">Daily Standup</option>
+                    <option value="prompt">Coding Prompt</option>
+                    <option value="technical_summary">Technical Summary</option>
+                    <option value="cover_letter">Cover Letter</option>
+                    <option value="custom">Custom</option>
+                  </select>
+                )}
                 {wfKind === "rewrite" && (
                   <select
+                    aria-label="Rewrite style"
                     value={wfStyle}
                     onChange={(e) => setWfStyle(e.target.value)}
                     className="ml-auto rounded-lg border border-white/10 bg-[#1c222b] px-2.5 py-1 text-xs text-slate-200"
@@ -489,6 +612,7 @@ export function StudioSurface() {
                 {wfKind === "translate" && (
                   <input
                     type="text"
+                    aria-label="Target language"
                     value={wfLang}
                     onChange={(e) => setWfLang(e.target.value)}
                     placeholder="Target language"
@@ -549,7 +673,7 @@ export function StudioSurface() {
               <div>
                 <h1 className="text-xl font-semibold tracking-tight">Local Model Manager</h1>
                 <p className="mt-0.5 text-sm text-slate-400">
-                  SHA-256 verified local ASR and neural VAD weights running without Python.
+                  Local ASR and neural VAD weights with SHA-256 checksum recording (and digest verification when pinned), running without Python.
                 </p>
               </div>
               {health && (
@@ -588,39 +712,64 @@ export function StudioSurface() {
                     {m.state === "available" && (
                       <button
                         type="button"
+                        disabled={busyModelId === m.id}
                         onClick={async () => {
-                          await vlBridge.pullModel(m.id);
-                          setModels(await vlBridge.listModels());
-                          flash(`Downloaded ${m.id}`);
+                          setBusyModelId(m.id);
+                          try {
+                            await vlBridge.pullModel(m.id);
+                            setModels(await vlBridge.listModels());
+                            flash(`Downloaded ${m.id}`);
+                          } catch (err) {
+                            flash(`Download failed: ${errorMessage(err)}`);
+                          } finally {
+                            setBusyModelId((cur) => (cur === m.id ? null : cur));
+                          }
                         }}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
                       >
                         <Download className="h-3.5 w-3.5" />
-                        Download
+                        {busyModelId === m.id ? "Downloading..." : "Download"}
                       </button>
                     )}
                     {m.state === "installed" && (
                       <>
                         <button
                           type="button"
+                          disabled={busyModelId === m.id}
                           onClick={async () => {
-                            await vlBridge.activateModel(m.id);
-                            setModels(await vlBridge.listModels());
-                            flash(`Activated ${m.id}`);
+                            setBusyModelId(m.id);
+                            try {
+                              await vlBridge.activateModel(m.id);
+                              setModels(await vlBridge.listModels());
+                              flash(`Activated ${m.id}`);
+                            } catch (err) {
+                              flash(`Activation failed: ${errorMessage(err)}`);
+                            } finally {
+                              setBusyModelId((cur) => (cur === m.id ? null : cur));
+                            }
                           }}
-                          className="rounded-lg bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/15"
+                          className="rounded-lg bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/15 disabled:opacity-50"
                         >
                           Activate
                         </button>
                         <button
                           type="button"
+                          disabled={busyModelId === m.id}
                           onClick={async () => {
-                            await vlBridge.deleteModel(m.id);
-                            setModels(await vlBridge.listModels());
-                            flash(`Removed ${m.id}`);
+                            setBusyModelId(m.id);
+                            try {
+                              await vlBridge.deleteModel(m.id);
+                              setModels(await vlBridge.listModels());
+                              flash(`Removed ${m.id}`);
+                            } catch (err) {
+                              flash(`Removal failed: ${errorMessage(err)}`);
+                            } finally {
+                              setBusyModelId((cur) => (cur === m.id ? null : cur));
+                            }
                           }}
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-red-400"
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-red-400 disabled:opacity-50"
                           title="Remove model"
+                          aria-label={`Remove model ${m.display_name}`}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -654,10 +803,14 @@ export function StudioSurface() {
                       .split(",")
                       .map((a) => a.trim())
                       .filter(Boolean);
-                    await vlBridge.addVocabulary(newTerm.trim(), aliases);
-                    setNewTerm("");
-                    setNewAliases("");
-                    setVocab(await vlBridge.listVocabulary());
+                    try {
+                      await vlBridge.addVocabulary(newTerm.trim(), aliases);
+                      setNewTerm("");
+                      setNewAliases("");
+                      setVocab(await vlBridge.listVocabulary());
+                    } catch (err) {
+                      flash(`Failed to add term: ${errorMessage(err)}`);
+                    }
                   }}
                 >
                   <input
@@ -697,9 +850,14 @@ export function StudioSurface() {
                       </div>
                       <button
                         type="button"
+                        aria-label={`Delete vocabulary term ${v.term}`}
                         onClick={async () => {
-                          await vlBridge.deleteVocabulary(v.id);
-                          setVocab(await vlBridge.listVocabulary());
+                          try {
+                            await vlBridge.deleteVocabulary(v.id);
+                            setVocab(await vlBridge.listVocabulary());
+                          } catch (err) {
+                            flash(`Failed to delete term: ${errorMessage(err)}`);
+                          }
                         }}
                         className="text-slate-500 hover:text-red-400"
                       >
@@ -717,10 +875,14 @@ export function StudioSurface() {
                   onSubmit={async (e) => {
                     e.preventDefault();
                     if (!newTrigger.trim() || !newExpansion.trim()) return;
-                    await vlBridge.addSnippet(newTrigger.trim(), newExpansion);
-                    setNewTrigger("");
-                    setNewExpansion("");
-                    setSnippets(await vlBridge.listSnippets());
+                    try {
+                      await vlBridge.addSnippet(newTrigger.trim(), newExpansion);
+                      setNewTrigger("");
+                      setNewExpansion("");
+                      setSnippets(await vlBridge.listSnippets());
+                    } catch (err) {
+                      flash(`Failed to add snippet: ${errorMessage(err)}`);
+                    }
                   }}
                 >
                   <input
@@ -759,9 +921,14 @@ export function StudioSurface() {
                       </div>
                       <button
                         type="button"
+                        aria-label={`Delete snippet ${s.trigger_phrase}`}
                         onClick={async () => {
-                          await vlBridge.deleteSnippet(s.id);
-                          setSnippets(await vlBridge.listSnippets());
+                          try {
+                            await vlBridge.deleteSnippet(s.id);
+                            setSnippets(await vlBridge.listSnippets());
+                          } catch (err) {
+                            flash(`Failed to delete snippet: ${errorMessage(err)}`);
+                          }
                         }}
                         className="text-slate-500 hover:text-red-400"
                       >
@@ -830,9 +997,14 @@ export function StudioSurface() {
                       </button>
                       <button
                         type="button"
+                        aria-label={`Delete history item ${row.id}`}
                         onClick={async () => {
-                          await vlBridge.deleteHistory(row.id);
-                          setHistory(await vlBridge.listHistory(historyQuery, historyMode));
+                          try {
+                            await vlBridge.deleteHistory(row.id);
+                            setHistory(await vlBridge.listHistory(historyQuery, historyMode));
+                          } catch (err) {
+                            flash(`Failed to delete history: ${errorMessage(err)}`);
+                          }
                         }}
                         className="text-slate-500 hover:text-red-400"
                       >
@@ -859,9 +1031,13 @@ export function StudioSurface() {
               <button
                 type="button"
                 onClick={async () => {
-                  setHealth(await vlBridge.getHealth(true));
-                  setDevices(await vlBridge.listAudioDevices());
-                  flash("Refreshed system probe");
+                  try {
+                    setHealth(await vlBridge.getHealth(true));
+                    setDevices(await vlBridge.listAudioDevices());
+                    flash("Refreshed system probe");
+                  } catch (err) {
+                    flash(`Refresh probe failed: ${errorMessage(err)}`);
+                  }
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10"
               >
@@ -975,8 +1151,7 @@ export function StudioSurface() {
                     className="rounded-lg border border-white/10 bg-[#0e1116] px-3 py-1.5 text-slate-100"
                   >
                     <option value="whisper_server">whisper_server (Managed Local)</option>
-                    <option value="onnx_parakeet">onnx_parakeet (Native ONNX)</option>
-                    <option value="onnx_sensevoice">onnx_sensevoice (Native ONNX)</option>
+                    <option value="whisper_native">whisper_native (In-Process Feature)</option>
                     <option value="openai_http">openai_http (External / Cloud)</option>
                   </select>
                 </label>

@@ -1,10 +1,16 @@
-//! Curated local model registry, hardware accelerator detection, and SHA-256 verified downloader.
+//! Curated local model registry, hardware accelerator detection, and SHA-256 checksum-recording
+//! downloader (with digest enforcement whenever a model entry pins an expected SHA-256).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
+use tokio::sync::Mutex;
+use uuid::Uuid;
 use voicelayer_core::{HardwareProfile, ModelInstallState, ModelKind, ModelSpec, now_epoch_millis};
 use voicelayer_storage::{InstalledModelRow, Storage};
 
@@ -173,10 +179,7 @@ pub fn detect_hardware_profile() -> HardwareProfile {
             "whisper-large-v3-turbo-q5_0".to_owned(),
         )
     } else {
-        (
-            "onnx_parakeet".to_owned(),
-            "parakeet-tdt-0.6b-v3-int8".to_owned(),
-        )
+        ("whisper_server".to_owned(), "whisper-base-q5_1".to_owned())
     };
 
     HardwareProfile {
@@ -196,6 +199,30 @@ pub struct ModelManager {
     storage: Storage,
     http: reqwest::Client,
     catalog: Vec<ModelSpec>,
+    pull_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+}
+
+struct PartFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl PartFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PartFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 impl ModelManager {
@@ -212,6 +239,7 @@ impl ModelManager {
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new()),
             catalog,
+            pull_locks: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -220,7 +248,9 @@ impl ModelManager {
     }
 
     /// Return all cataloged models enriched with installed/active state from SQLite & disk.
-    pub fn list(&self, active_asr_model: Option<&str>) -> Result<Vec<ModelSpec>, InferenceError> {
+    ///
+    /// `active_ids` may contain the active ASR, VAD, and LLM model identifiers or local paths.
+    pub fn list(&self, active_ids: &[&str]) -> Result<Vec<ModelSpec>, InferenceError> {
         let installed = self.storage.list_installed_models()?;
         let mut out = Vec::with_capacity(self.catalog.len());
         for spec in &self.catalog {
@@ -229,7 +259,10 @@ impl ModelManager {
                 && Path::new(&row.path).is_file()
             {
                 item.local_path = Some(row.path.clone());
-                item.state = if active_asr_model == Some(item.id.as_str()) {
+                let is_active = active_ids
+                    .iter()
+                    .any(|active| *active == item.id || *active == row.path);
+                item.state = if is_active {
                     ModelInstallState::Active
                 } else {
                     ModelInstallState::Installed
@@ -254,7 +287,7 @@ impl ModelManager {
     }
 
     /// Stream-download `model_id`, verify SHA-256 (when pinned), atomically move into place,
-    /// and record in SQLite.
+    /// and record in SQLite. Concurrent pulls of the same model are serialized cleanly.
     pub async fn pull(
         &self,
         model_id: &str,
@@ -269,9 +302,21 @@ impl ModelManager {
                 InferenceError::InvalidRequest(format!("unknown model id `{model_id}`"))
             })?;
 
+        let model_lock = {
+            let mut map = self.pull_locks.lock().await;
+            Arc::clone(
+                map.entry(model_id.to_owned())
+                    .or_insert_with(|| Arc::new(Mutex::new(()))),
+            )
+        };
+        let _pull_guard = model_lock.lock().await;
+
         tokio::fs::create_dir_all(&self.models_dir).await?;
         let final_path = self.models_dir.join(&spec.filename);
-        let part_path = self.models_dir.join(format!("{}.part", spec.filename));
+        let part_path = self
+            .models_dir
+            .join(format!("{}.{}.part", spec.filename, Uuid::new_v4()));
+        let mut cleanup = PartFileGuard::new(part_path.clone());
 
         if let Some(cb) = &progress {
             cb(0, Some(spec.size_bytes), "connecting");
@@ -287,6 +332,7 @@ impl ModelManager {
         let mut file = tokio::fs::File::create(&part_path).await?;
         let mut hasher = Sha256::new();
         let mut downloaded: u64 = 0;
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
 
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
@@ -294,8 +340,11 @@ impl ModelManager {
             file.write_all(&chunk).await?;
             hasher.update(&chunk);
             downloaded += chunk.len() as u64;
-            if let Some(cb) = &progress {
+            if let Some(cb) = &progress
+                && last_emit.elapsed() >= Duration::from_millis(150)
+            {
                 cb(downloaded, total, "downloading");
+                last_emit = Instant::now();
             }
         }
         file.flush().await?;
@@ -303,7 +352,6 @@ impl ModelManager {
 
         let digest = hex_lower(&hasher.finalize());
         if !spec.sha256.is_empty() && !spec.sha256.eq_ignore_ascii_case(&digest) {
-            let _ = tokio::fs::remove_file(&part_path).await;
             return Err(InferenceError::Invocation(format!(
                 "SHA-256 mismatch for {}: expected {}, got {}",
                 spec.id, spec.sha256, digest
@@ -315,6 +363,8 @@ impl ModelManager {
         }
 
         tokio::fs::rename(&part_path, &final_path).await?;
+        cleanup.disarm();
+
         let path_str = final_path.display().to_string();
         self.storage.upsert_installed_model(&InstalledModelRow {
             id: spec.id.clone(),
@@ -398,7 +448,7 @@ mod tests {
         assert_eq!(installed.state, ModelInstallState::Installed);
         assert!(Path::new(installed.local_path.as_deref().unwrap()).is_file());
 
-        let listed = manager.list(Some("test-model")).unwrap();
+        let listed = manager.list(&["test-model"]).unwrap();
         assert_eq!(listed[0].state, ModelInstallState::Active);
 
         manager.remove("test-model").await.unwrap();
@@ -408,5 +458,44 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn pull_cleans_up_part_file_on_sha256_mismatch() {
+        let payload = b"corrupted-model-weights";
+        let app = Router::new().route("/bad.bin", get(move || async move { payload.as_slice() }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open_in_memory().unwrap();
+        let catalog = vec![ModelSpec {
+            id: "bad-model".to_owned(),
+            display_name: "Bad Model".to_owned(),
+            kind: ModelKind::Asr,
+            engine: "whisper_server".to_owned(),
+            description: "Corrupted fixture".to_owned(),
+            languages: vec!["en".to_owned()],
+            size_bytes: payload.len() as u64,
+            download_url: format!("http://{addr}/bad.bin"),
+            sha256: "0000000000000000000000000000000000000000000000000000000000000000".to_owned(),
+            filename: "bad-model.bin".to_owned(),
+            license: "MIT".to_owned(),
+            recommended: false,
+            state: ModelInstallState::Available,
+            local_path: None,
+        }];
+
+        let manager = ModelManager::with_catalog(dir.path().to_path_buf(), storage, catalog);
+        let err = manager.pull("bad-model", None).await.unwrap_err();
+        assert!(err.to_string().contains("SHA-256 mismatch"));
+        let remaining: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert!(remaining.is_empty(), "expected .part file to be cleaned up");
     }
 }

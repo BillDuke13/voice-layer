@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tokio::sync::Mutex;
-use tokio::task::JoinHandle;
+use tokio::sync::{Mutex, Semaphore};
+use tokio::task::{AbortHandle, JoinHandle};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 use uuid::Uuid;
@@ -27,6 +27,8 @@ use voicelayer_inference::{
 use crate::api::error::ApiError;
 use crate::state::AppState;
 
+const MAX_CONCURRENT_ASR_SEGMENTS: usize = 4;
+
 /// In-flight dictation session stored in `AppState`.
 pub struct ActiveDictation {
     pub session: CaptureSession,
@@ -34,6 +36,7 @@ pub struct ActiveDictation {
     pub pipeline: Option<AudioPipeline>,
     pub cancel: CancellationToken,
     pub collector: JoinHandle<CollectedSegments>,
+    pub segment_aborts: Arc<Mutex<Vec<AbortHandle>>>,
     pub provider_id: String,
     pub model_id: Option<String>,
     pub initial_prompt: Option<String>,
@@ -47,6 +50,7 @@ pub struct CollectedSegments {
     pub chunks: BTreeMap<u32, String>,
     pub detected_language: Option<String>,
     pub notes: Vec<String>,
+    pub segment_errors: Vec<String>,
 }
 
 /// Start a new live dictation session using real microphone capture or the synthetic test hook.
@@ -54,6 +58,13 @@ pub async fn start_dictation(
     state: &AppState,
     req: StartDictationRequest,
 ) -> Result<CaptureSession, ApiError> {
+    let _start_guard = state.dictation_start_lock.lock().await;
+    if state.has_active_dictation().await {
+        return Err(ApiError::conflict(
+            "another dictation session is already active; stop or cancel it first",
+        ));
+    }
+
     let config = state.config.read().await.clone();
     let provider_id = req
         .provider_id
@@ -121,13 +132,15 @@ pub async fn start_dictation(
     let lang_for_task = language.clone();
     let model_for_task = model_id.clone();
     let prompt_for_task = initial_prompt.clone();
+    let segment_aborts: Arc<Mutex<Vec<AbortHandle>>> = Arc::new(Mutex::new(Vec::new()));
+    let aborts_for_collector = Arc::clone(&segment_aborts);
 
-    // Background consumer: streams 30Hz AudioLevel telemetry and runs concurrent ASR tasks per segment.
+    // Background consumer: streams 30Hz AudioLevel telemetry and runs bounded concurrent ASR tasks.
     let collector = tokio::spawn(async move {
-        type SegmentOutput = Option<(u32, String, Option<String>)>;
-        type SegmentTaskList = Arc<Mutex<Vec<JoinHandle<SegmentOutput>>>>;
+        type SegmentOutput = Result<Option<(u32, String, Option<String>)>, String>;
         let mut rx = events_rx;
-        let in_flight: SegmentTaskList = Arc::new(Mutex::new(Vec::new()));
+        let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_ASR_SEGMENTS));
+        let mut in_flight: Vec<JoinHandle<SegmentOutput>> = Vec::new();
         let mut collected = CollectedSegments::default();
 
         while let Some(ev) = rx.recv().await {
@@ -154,6 +167,7 @@ pub async fn start_dictation(
                     let engine_cl = Arc::clone(&engine);
                     let bus_cl = bus.clone();
                     let cancel_cl = collector_cancel.clone();
+                    let sem_cl = Arc::clone(&semaphore);
                     let opts = TranscribeOptions {
                         language: lang_for_task.clone(),
                         translate_to_english,
@@ -161,8 +175,11 @@ pub async fn start_dictation(
                         initial_prompt: prompt_for_task.clone(),
                     };
                     let handle = tokio::spawn(async move {
+                        let Ok(_permit) = sem_cl.acquire_owned().await else {
+                            return Ok(None);
+                        };
                         if cancel_cl.is_cancelled() {
-                            return None;
+                            return Ok(None);
                         }
                         match engine_cl
                             .transcribe(
@@ -187,29 +204,45 @@ pub async fn start_dictation(
                                             end_ms: Some(seg.end_ms),
                                         },
                                     });
-                                    Some((seg.index, cleaned, res.detected_language))
+                                    Ok(Some((seg.index, cleaned, res.detected_language)))
                                 } else {
-                                    None
+                                    Ok(None)
                                 }
                             }
                             Err(err) => {
                                 warn!(%session_id, segment = seg.index, %err, "segment ASR failed");
-                                None
+                                Err(format!("segment {} ASR failed: {err}", seg.index))
                             }
                         }
                     });
-                    in_flight.lock().await.push(handle);
+                    aborts_for_collector
+                        .lock()
+                        .await
+                        .push(handle.abort_handle());
+                    in_flight.push(handle);
                 }
             }
         }
 
-        let handles = std::mem::take(&mut *in_flight.lock().await);
-        for handle in handles {
-            if let Ok(Some((idx, text, lang))) = handle.await {
-                collected.chunks.insert(idx, text);
-                if collected.detected_language.is_none() {
-                    collected.detected_language = lang;
+        for handle in in_flight {
+            match handle.await {
+                Ok(Ok(Some((idx, text, lang)))) => {
+                    collected.chunks.insert(idx, text);
+                    if collected.detected_language.is_none() {
+                        collected.detected_language = lang;
+                    }
                 }
+                Ok(Ok(None)) => {}
+                Ok(Err(msg)) => {
+                    collected.notes.push(msg.clone());
+                    collected.segment_errors.push(msg);
+                }
+                Err(join_err) if !join_err.is_cancelled() => {
+                    let msg = format!("segment ASR task panicked: {join_err}");
+                    collected.notes.push(msg.clone());
+                    collected.segment_errors.push(msg);
+                }
+                Err(_) => {}
             }
         }
         collected
@@ -224,6 +257,7 @@ pub async fn start_dictation(
                 pipeline: Some(pipeline),
                 cancel,
                 collector,
+                segment_aborts,
                 provider_id,
                 model_id,
                 initial_prompt,
@@ -236,6 +270,17 @@ pub async fn start_dictation(
     Ok(session)
 }
 
+async fn fail_session(state: &AppState, session_id: Uuid, err: ApiError) -> ApiError {
+    state
+        .update_session_state(session_id, SessionState::Failed)
+        .await;
+    state.events.publish(DaemonEvent::DictationFailed {
+        session_id,
+        detail: err.detail.clone(),
+    });
+    err
+}
+
 /// Stop an active dictation session, drain & transcribe remaining audio, post-process,
 /// persist to SQLite history, and optionally inject into the focused host surface.
 pub async fn stop_dictation(
@@ -243,7 +288,7 @@ pub async fn stop_dictation(
     session_id: Uuid,
     stop_req: StopDictationRequest,
 ) -> Result<DictationCaptureResult, ApiError> {
-    let mut active = state
+    let active = state
         .take_active_dictation(session_id)
         .await
         .ok_or_else(|| {
@@ -257,6 +302,18 @@ pub async fn stop_dictation(
         .events
         .publish(DaemonEvent::DictationTranscribing { session_id });
 
+    match stop_dictation_inner(state, session_id, active, stop_req).await {
+        Ok(result) => Ok(result),
+        Err(err) => Err(fail_session(state, session_id, err).await),
+    }
+}
+
+async fn stop_dictation_inner(
+    state: &AppState,
+    session_id: Uuid,
+    mut active: ActiveDictation,
+    stop_req: StopDictationRequest,
+) -> Result<DictationCaptureResult, ApiError> {
     // Stop capture pipeline on blocking pool so DSP thread drains and closes events channel cleanly.
     let full_pcm = if let Some(pipeline) = active.pipeline.take() {
         tokio::task::spawn_blocking(move || pipeline.stop())
@@ -311,7 +368,13 @@ pub async fn stop_dictation(
     } else {
         let ordered: Vec<String> = collected.chunks.into_values().collect();
         let refs: Vec<&str> = ordered.iter().map(String::as_str).collect();
-        stitch_chunks(&refs)
+        let stitched = stitch_chunks(&refs);
+        if stitched.trim().is_empty() && !collected.segment_errors.is_empty() {
+            return Err(ApiError::service_unavailable(
+                collected.segment_errors.join("; "),
+            ));
+        }
+        stitched
     };
 
     let focused = state.host.focused_context().await.ok();
@@ -443,6 +506,9 @@ pub async fn cancel_dictation(
     active.cancel.cancel();
     if let Some(pipeline) = active.pipeline.take() {
         let _ = tokio::task::spawn_blocking(move || drop(pipeline)).await;
+    }
+    for abort in active.segment_aborts.lock().await.drain(..) {
+        abort.abort();
     }
     active.collector.abort();
 

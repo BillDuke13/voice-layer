@@ -22,8 +22,9 @@
 
 <h2>Automated Installation</h2>
 <p>Run <code>./scripts/install.sh</code> to build release binaries (<code>voicelayerd</code>,
-   <code>vl</code>, <code>vl-desktop</code>), install them into <code>~/.local/bin</code>, create
-   <code>~/.config/voicelayer/config.toml</code>, and install the Linux systemd user unit.</p>
+   <code>vl</code>, <code>vl-desktop</code>), install them into <code>~/.local/bin</code>, initialize
+   your platform <code>config.toml</code>, and install the Linux systemd user units or render the
+   macOS LaunchAgent plist automatically.</p>
 
 <h2>Linux (systemd user service)</h2>
 <pre><code>systemctl --user daemon-reload
@@ -33,8 +34,12 @@ vl doctor</code></pre>
    (see <code>systemd/voicelayerd.env.example</code>).</p>
 
 <h2>macOS (Apple Silicon LaunchAgent)</h2>
-<pre><code>cp launchd/com.memenow.voicelayerd.plist ~/Library/LaunchAgents/
-launchctl load -w ~/Library/LaunchAgents/com.memenow.voicelayerd.plist
+<pre><code>mkdir -p ~/Library/LaunchAgents ~/Library/Logs/VoiceLayer
+chmod 0700 ~/Library/Logs/VoiceLayer
+sed -e "s|__PREFIX__|${HOME}/.local/bin|g" -e "s|__HOME__|${HOME}|g" \
+  launchd/com.memenow.voicelayerd.plist \
+  &gt; ~/Library/LaunchAgents/com.memenow.voicelayerd.plist
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.memenow.voicelayerd.plist
 vl doctor</code></pre>
 </main>
 </body>

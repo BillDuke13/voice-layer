@@ -33,13 +33,27 @@ impl OpenAiCompatibleLlm {
     }
 
     pub async fn update_settings(&self, next: LlmSettings) {
-        *self.settings.write().await = next;
+        let should_stop = {
+            let mut cur = self.settings.write().await;
+            let changed = cur.endpoint != next.endpoint
+                || cur.model_path != next.model_path
+                || cur.hf_repo != next.hf_repo
+                || cur.server_bin != next.server_bin
+                || cur.server_args != next.server_args
+                || !next.auto_start;
+            *cur = next;
+            changed
+        };
+        if should_stop {
+            self.shutdown().await;
+        }
     }
 
     pub async fn shutdown(&self) {
         let mut guard = self.managed_child.lock().await;
         if let Some(mut child) = guard.take() {
             let _ = child.kill().await;
+            let _ = child.wait().await;
         }
     }
 
@@ -65,11 +79,21 @@ impl OpenAiCompatibleLlm {
         }
     }
 
-    fn is_local_endpoint(endpoint: &str) -> bool {
-        let lower = endpoint.to_ascii_lowercase();
-        lower.contains("://localhost")
-            || lower.contains("://127.0.0.1")
-            || lower.contains("://[::1]")
+    /// Strictly validate that `endpoint` is an `http`/`https` loopback URL and extract its port.
+    pub fn parse_local_endpoint_port(endpoint: &str) -> Option<u16> {
+        let parsed = reqwest::Url::parse(endpoint).ok()?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return None;
+        }
+        let host = parsed.host_str()?;
+        let is_loopback = host.eq_ignore_ascii_case("localhost")
+            || host == "127.0.0.1"
+            || host == "::1"
+            || host == "[::1]";
+        if !is_loopback {
+            return None;
+        }
+        parsed.port_or_known_default()
     }
 
     async fn probe(&self, cfg: &LlmSettings) -> Result<(), String> {
@@ -108,26 +132,25 @@ impl OpenAiCompatibleLlm {
         }
 
         let endpoint = cfg.endpoint.as_deref().unwrap_or("");
-        if !Self::is_local_endpoint(endpoint) {
-            return Err(InferenceError::Unavailable(
-                "Automatic llama-server startup is only allowed for loopback endpoints.".to_owned(),
-            ));
-        }
+        let port = Self::parse_local_endpoint_port(endpoint).ok_or_else(|| {
+            InferenceError::Unavailable(
+                "Automatic llama-server startup is only allowed for loopback http/https endpoints."
+                    .to_owned(),
+            )
+        })?;
         let bin = cfg
             .server_bin
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("llama-server");
-        let port = endpoint
-            .rsplit(':')
-            .next()
-            .and_then(|s| s.split('/').next())
-            .and_then(|p| p.parse::<u16>().ok())
-            .unwrap_or(8080);
 
         let mut guard = self.managed_child.lock().await;
         if self.probe(cfg).await.is_ok() {
             return Ok(());
+        }
+        if let Some(mut stale) = guard.take() {
+            let _ = stale.kill().await;
+            let _ = stale.wait().await;
         }
 
         let mut cmd = Command::new(bin);
@@ -147,13 +170,24 @@ impl OpenAiCompatibleLlm {
             .spawn()
             .map_err(|e| InferenceError::Unavailable(format!("failed to spawn `{bin}`: {e}")))?;
         *guard = Some(child);
-        drop(guard);
 
         for _ in 0..60 {
             tokio::time::sleep(Duration::from_millis(500)).await;
+            if let Some(child_ref) = guard.as_mut()
+                && let Ok(Some(status)) = child_ref.try_wait()
+            {
+                *guard = None;
+                return Err(InferenceError::Unavailable(format!(
+                    "llama-server exited prematurely with status {status}"
+                )));
+            }
             if self.probe(cfg).await.is_ok() {
                 return Ok(());
             }
+        }
+        if let Some(mut failed) = guard.take() {
+            let _ = failed.kill().await;
+            let _ = failed.wait().await;
         }
         Err(InferenceError::Unavailable(format!(
             "llama-server did not become reachable at {endpoint}"
@@ -330,27 +364,22 @@ impl LlmEngine for OpenAiCompatibleLlm {
             let (tx, mut rx) = mpsc::unbounded_channel::<Result<String, InferenceError>>();
             tokio::spawn(async move {
                 let mut byte_stream = resp.bytes_stream();
-                let mut buffer = String::new();
+                let mut raw_buf = Vec::<u8>::new();
                 while let Some(chunk_res) = byte_stream.next().await {
                     match chunk_res {
                         Ok(bytes) => {
-                            buffer.push_str(&String::from_utf8_lossy(&bytes));
-                            while let Some(nl) = buffer.find('\n') {
-                                let line = buffer[..nl].trim().to_owned();
-                                buffer.drain(..=nl);
-                                let Some(data) = line.strip_prefix("data:") else {
-                                    continue;
-                                };
-                                let data = data.trim();
-                                if data.is_empty() || data == "[DONE]" {
-                                    continue;
-                                }
-                                if let Ok(json) = serde_json::from_str::<serde_json::Value>(data)
-                                    && let Some(delta) = json
-                                        .pointer("/choices/0/delta/content")
-                                        .and_then(serde_json::Value::as_str)
-                                    && !delta.is_empty()
-                                    && tx.send(Ok(delta.to_owned())).is_err()
+                            raw_buf.extend_from_slice(&bytes);
+                            if raw_buf.len() > 4 * 1024 * 1024 {
+                                let _ = tx.send(Err(InferenceError::Invocation(
+                                    "LLM SSE line exceeded 4 MiB limit".to_owned(),
+                                )));
+                                return;
+                            }
+                            while let Some(nl) = raw_buf.iter().position(|&b| b == b'\n') {
+                                let line_bytes: Vec<u8> = raw_buf.drain(..=nl).collect();
+                                if let Ok(line) = std::str::from_utf8(&line_bytes)
+                                    && let Some(delta) = parse_sse_token_line(line)
+                                    && tx.send(Ok(delta)).is_err()
                                 {
                                     return;
                                 }
@@ -362,12 +391,30 @@ impl LlmEngine for OpenAiCompatibleLlm {
                         }
                     }
                 }
+                if !raw_buf.is_empty()
+                    && let Ok(line) = std::str::from_utf8(&raw_buf)
+                    && let Some(delta) = parse_sse_token_line(line)
+                {
+                    let _ = tx.send(Ok(delta));
+                }
             });
 
             let stream = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
             Ok(Box::pin(stream) as TokenStream)
         })
     }
+}
+
+fn parse_sse_token_line(line: &str) -> Option<String> {
+    let data = line.trim().strip_prefix("data:")?.trim();
+    if data.is_empty() || data == "[DONE]" {
+        return None;
+    }
+    let json: serde_json::Value = serde_json::from_str(data).ok()?;
+    let delta = json
+        .pointer("/choices/0/delta/content")
+        .and_then(serde_json::Value::as_str)?;
+    (!delta.is_empty()).then(|| delta.to_owned())
 }
 
 fn extract_message_content(payload: &serde_json::Value) -> Option<String> {
@@ -388,4 +435,37 @@ fn extract_message_content(payload: &serde_json::Value) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OpenAiCompatibleLlm;
+
+    #[test]
+    fn loopback_endpoint_parser_rejects_spoofed_hostnames() {
+        assert_eq!(
+            OpenAiCompatibleLlm::parse_local_endpoint_port("http://127.0.0.1:8080/v1"),
+            Some(8080)
+        );
+        assert_eq!(
+            OpenAiCompatibleLlm::parse_local_endpoint_port("http://localhost:8080/v1"),
+            Some(8080)
+        );
+        assert_eq!(
+            OpenAiCompatibleLlm::parse_local_endpoint_port("http://[::1]:8080/v1"),
+            Some(8080)
+        );
+        assert_eq!(
+            OpenAiCompatibleLlm::parse_local_endpoint_port("http://localhost.attacker.com:8080/v1"),
+            None
+        );
+        assert_eq!(
+            OpenAiCompatibleLlm::parse_local_endpoint_port("http://127.0.0.1.evil.example/v1"),
+            None
+        );
+        assert_eq!(
+            OpenAiCompatibleLlm::parse_local_endpoint_port("https://api.openai.com/v1"),
+            None
+        );
+    }
 }

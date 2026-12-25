@@ -37,13 +37,27 @@ impl WhisperServerAsrEngine {
     }
 
     pub async fn update_settings(&self, next: WhisperServerSettings) {
-        *self.settings.write().await = next;
+        let should_stop = {
+            let mut cur = self.settings.write().await;
+            let changed = cur.host != next.host
+                || cur.port != next.port
+                || cur.server_bin != next.server_bin
+                || cur.model_path != next.model_path
+                || cur.extra_args != next.extra_args
+                || !next.auto_start;
+            *cur = next;
+            changed
+        };
+        if should_stop {
+            self.shutdown().await;
+        }
     }
 
     pub async fn shutdown(&self) {
         let mut guard = self.managed_child.lock().await;
         if let Some(mut child) = guard.take() {
             let _ = child.kill().await;
+            let _ = child.wait().await;
         }
     }
 
@@ -87,6 +101,10 @@ impl WhisperServerAsrEngine {
         if self.probe(&base_url).await.is_ok() {
             return Ok(());
         }
+        if let Some(mut stale) = guard.take() {
+            let _ = stale.kill().await;
+            let _ = stale.wait().await;
+        }
         let mut cmd = Command::new(bin);
         cmd.args([
             "-m",
@@ -102,13 +120,24 @@ impl WhisperServerAsrEngine {
             .spawn()
             .map_err(|e| InferenceError::Unavailable(format!("failed to spawn `{bin}`: {e}")))?;
         *guard = Some(child);
-        drop(guard);
 
         for _ in 0..40 {
             tokio::time::sleep(Duration::from_millis(250)).await;
+            if let Some(child_ref) = guard.as_mut()
+                && let Ok(Some(status)) = child_ref.try_wait()
+            {
+                *guard = None;
+                return Err(InferenceError::Unavailable(format!(
+                    "whisper-server exited prematurely with status {status}"
+                )));
+            }
             if self.probe(&base_url).await.is_ok() {
                 return Ok(());
             }
+        }
+        if let Some(mut failed) = guard.take() {
+            let _ = failed.kill().await;
+            let _ = failed.wait().await;
         }
         Err(InferenceError::Unavailable(format!(
             "whisper-server did not become reachable at {base_url} within 10s"

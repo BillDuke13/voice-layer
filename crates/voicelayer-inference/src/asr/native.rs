@@ -85,7 +85,7 @@ impl AsrEngine for NativeOnnxAsrEngine {
             kind: ProviderKind::Asr,
             engine: self.id.clone(),
             local: true,
-            available: cfg!(feature = "native-onnx"),
+            available: false,
             capabilities: ProviderCapabilities {
                 streaming_input: self.id == "onnx_moonshine",
                 streaming_output: false,
@@ -95,51 +95,26 @@ impl AsrEngine for NativeOnnxAsrEngine {
                 accelerators: vec!["cpu".to_owned(), "coreml".to_owned(), "cuda".to_owned()],
             },
             license: self.license.clone(),
-            detail: Some(if cfg!(feature = "native-onnx") {
-                format!(
-                    "Compiled with native ONNX support; default model `{}`.",
-                    self.default_model_id
-                )
-            } else {
-                "Rebuild voicelayerd with `--features native-onnx` to run in-process ONNX ASR."
-                    .to_owned()
-            }),
+            detail: Some(format!(
+                "Experimental ONNX ASR adapter (`{}`); use `whisper_server` or `whisper_native` for production local ASR.",
+                self.default_model_id
+            )),
         }
     }
 
     fn health(&self) -> Pin<Box<dyn std::future::Future<Output = ProviderHealth> + Send + '_>> {
         Box::pin(async move {
             let model_path = self.resolve_model_path(None).await;
-            if !cfg!(feature = "native-onnx") {
-                return ProviderHealth {
-                    id: self.id.clone(),
-                    kind: ProviderKind::Asr,
-                    status: ComponentStatus::Unavailable,
-                    active_model: model_path.map(|p| p.display().to_string()),
-                    endpoint: None,
-                    detail: Some("Feature `native-onnx` disabled in this build".to_owned()),
-                };
-            }
-            match model_path {
-                Some(path) => ProviderHealth {
-                    id: self.id.clone(),
-                    kind: ProviderKind::Asr,
-                    status: ComponentStatus::Ready,
-                    active_model: Some(path.display().to_string()),
-                    endpoint: None,
-                    detail: Some("ONNX model installed and ready".to_owned()),
-                },
-                None => ProviderHealth {
-                    id: self.id.clone(),
-                    kind: ProviderKind::Asr,
-                    status: ComponentStatus::Unconfigured,
-                    active_model: None,
-                    endpoint: None,
-                    detail: Some(format!(
-                        "Run `vl models pull {}` to install this model",
-                        self.default_model_id
-                    )),
-                },
+            ProviderHealth {
+                id: self.id.clone(),
+                kind: ProviderKind::Asr,
+                status: ComponentStatus::Unavailable,
+                active_model: model_path.map(|p| p.display().to_string()),
+                endpoint: None,
+                detail: Some(
+                    "In-process multi-file ONNX ASR pipeline not yet enabled; use `whisper_server` or `openai_http`."
+                        .to_owned(),
+                ),
             }
         })
     }
@@ -156,31 +131,11 @@ impl AsrEngine for NativeOnnxAsrEngine {
         >,
     > {
         Box::pin(async move {
-            #[cfg(not(feature = "native-onnx"))]
-            {
-                let _ = options;
-                Err(InferenceError::Unavailable(format!(
-                    "`{}` requires compiling voicelayerd with `--features native-onnx`",
-                    self.id
-                )))
-            }
-            #[cfg(feature = "native-onnx")]
-            {
-                let path = self
-                    .resolve_model_path(options.model_id.as_deref())
-                    .await
-                    .ok_or_else(|| {
-                        InferenceError::Unavailable(format!(
-                            "Model `{}` is not installed. Run `vl models pull {}`.",
-                            self.default_model_id, self.default_model_id
-                        ))
-                    })?;
-                Err(InferenceError::Unavailable(format!(
-                    "Native ONNX runtime session hook ready for {} at {}; ensure ONNX Runtime shared library (`ORT_DYLIB_PATH`) is available.",
-                    self.id,
-                    path.display()
-                )))
-            }
+            let _ = self.resolve_model_path(options.model_id.as_deref()).await;
+            Err(InferenceError::Unavailable(format!(
+                "`{}` in-process ONNX ASR execution is not enabled yet; switch `asr.default_provider` to `whisper_server`, `whisper_native`, or `openai_http`.",
+                self.id
+            )))
         })
     }
 }
@@ -189,6 +144,8 @@ impl AsrEngine for NativeOnnxAsrEngine {
 pub struct NativeWhisperAsrEngine {
     models: ModelManager,
     configured_path: Arc<RwLock<Option<PathBuf>>>,
+    #[cfg(feature = "native-whisper")]
+    cached_ctx: Arc<tokio::sync::Mutex<Option<(PathBuf, Arc<whisper_rs::WhisperContext>)>>>,
 }
 
 impl NativeWhisperAsrEngine {
@@ -196,6 +153,16 @@ impl NativeWhisperAsrEngine {
         Self {
             models,
             configured_path: Arc::new(RwLock::new(configured_path)),
+            #[cfg(feature = "native-whisper")]
+            cached_ctx: Arc::new(tokio::sync::Mutex::new(None)),
+        }
+    }
+
+    pub async fn update_configured_path(&self, path: Option<PathBuf>) {
+        *self.configured_path.write().await = path;
+        #[cfg(feature = "native-whisper")]
+        {
+            *self.cached_ctx.lock().await = None;
         }
     }
 
@@ -243,7 +210,8 @@ impl AsrEngine for NativeWhisperAsrEngine {
             },
             license: "MIT".to_owned(),
             detail: Some(if cfg!(feature = "native-whisper") {
-                "In-process whisper-rs engine with concurrent WhisperState decoding.".to_owned()
+                "In-process whisper-rs engine with cached WhisperContext and concurrent decoding."
+                    .to_owned()
             } else {
                 "Rebuild voicelayerd with `--features native-whisper` or use crash-isolated `whisper_server`.".to_owned()
             }),
@@ -320,19 +288,36 @@ impl AsrEngine for NativeWhisperAsrEngine {
                         )
                     })?;
 
+                let ctx = {
+                    let mut guard = self.cached_ctx.lock().await;
+                    if let Some((cached_path, cached)) = guard.as_ref()
+                        && cached_path == &model_path
+                    {
+                        Arc::clone(cached)
+                    } else {
+                        let path_str = model_path.display().to_string();
+                        let loaded = tokio::task::spawn_blocking(move || {
+                            WhisperContext::new_with_params(
+                                &path_str,
+                                WhisperContextParameters::default(),
+                            )
+                            .map(Arc::new)
+                            .map_err(|e| InferenceError::Invocation(e.to_string()))
+                        })
+                        .await
+                        .map_err(|e| InferenceError::Invocation(e.to_string()))??;
+                        *guard = Some((model_path.clone(), Arc::clone(&loaded)));
+                        loaded
+                    }
+                };
+
                 let samples = audio.samples_16k;
                 let lang = options.language.clone();
                 let prompt = options.initial_prompt.clone();
                 let translate = options.translate_to_english;
-                let path_str = model_path.display().to_string();
 
                 let raw_text =
                     tokio::task::spawn_blocking(move || -> Result<String, InferenceError> {
-                        let ctx = WhisperContext::new_with_params(
-                            &path_str,
-                            WhisperContextParameters::default(),
-                        )
-                        .map_err(|e| InferenceError::Invocation(e.to_string()))?;
                         let mut state = ctx
                             .create_state()
                             .map_err(|e| InferenceError::Invocation(e.to_string()))?;
@@ -351,13 +336,10 @@ impl AsrEngine for NativeWhisperAsrEngine {
                         state
                             .full(params, &samples)
                             .map_err(|e| InferenceError::Invocation(e.to_string()))?;
-                        let n = state
-                            .full_n_segments()
-                            .map_err(|e| InferenceError::Invocation(e.to_string()))?;
                         let mut out = String::new();
-                        for i in 0..n {
-                            if let Ok(seg) = state.full_get_segment_text(i) {
-                                out.push_str(&seg);
+                        for seg in state.as_iter() {
+                            if let Ok(text) = seg.to_str_lossy() {
+                                out.push_str(&text);
                             }
                         }
                         Ok(out)
