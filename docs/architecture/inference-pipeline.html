@@ -10,12 +10,13 @@
 <a class="vl-skip-link" href="#main">Skip to main content</a>
 <header class="vl-header">
   <a class="vl-brand" href="../index.html">VoiceLayer Docs</a>
-  <nav>
+  <nav aria-label="Primary">
     <a href="../index.html">Home</a>
     <a href="overview.html">Architecture</a>
     <a href="inference-pipeline.html" aria-current="page">Inference Pipeline</a>
     <a href="host-injection.html">Host Injection</a>
-    <a href="../guides/asr-providers.html">ASR providers</a>
+    <a href="../guides/asr-providers.html">ASR &amp; Models</a>
+    <a href="../guides/llm-provider.html">LLM Workflows</a>
   </nav>
 </header>
 <main id="main">
@@ -25,34 +26,87 @@
 <p>
   <code>voicelayer-audio</code> opens the selected microphone via <code>cpal</code>. The real-time
   audio callback performs zero heap allocations and zero mutex locks: it folds interleaved frames
-  to mono <code>f32</code> and writes samples into a lock-free SPSC <code>ringbuf::HeapRb</code>.
+  into mono <code>f32</code> samples and pushes them into a lock-free SPSC
+  <code>ringbuf::HeapRb</code>.
 </p>
 <ul>
-  <li><strong>Resampling:</strong> A dedicated DSP thread drains the ring buffer and resamples
-      arbitrary device rates (e.g. 44.1 kHz / 48 kHz) to 16 kHz mono using
-      <code>rubato</code> anti-aliased Sinc interpolation.</li>
-  <li><strong>30 Hz Telemetry:</strong> Each frame computes RMS, peak dBFS, and an 8-band Goertzel
-      voice spectrum envelope published as <code>DaemonEvent::AudioLevel</code> over
-      <code>GET /v1/events/stream</code> to drive live waveforms in the Tauri HUD and Ratatui TUI.</li>
-  <li><strong>32 ms Streaming VAD:</strong> 512-sample (32 ms) frames pass through either Silero
-      ONNX VAD (feature-gated <code>vad-onnx</code>) or the built-in zero-dependency Energy VAD.
-      A configurable pre-roll ring buffer (default 300 ms) prevents clipping the start of words.</li>
+  <li><strong>Anti-Aliased Resampling:</strong> A dedicated DSP worker thread drains the ring
+      buffer and resamples arbitrary hardware sample rates (such as 44.1 kHz or 48 kHz) to 16 kHz
+      mono using <code>rubato</code> Sinc interpolation.</li>
+  <li><strong>30 Hz Audio Telemetry:</strong> Each display interval computes RMS, peak dBFS, and
+      an 8-band Goertzel voice spectrum envelope published as <code>DaemonEvent::AudioLevel</code>
+      on <code>GET /v1/events/stream</code> to drive live waveforms in the Tauri HUD, Studio, and
+      Ratatui TUI.</li>
+  <li><strong>32 ms Streaming VAD:</strong> 512-sample (32 ms) frames pass through either:
+      <ul>
+        <li><strong>Silero v5 ONNX VAD</strong> (feature-gated <code>vad-onnx</code>): runs via
+            <code>ort 2.0.0-rc.15</code> using a process-global cached
+            <code>ort::environment::Environment</code> (preventing single-environment re-init errors
+            across sessions) and maintains the required 64-sample trailing context window
+            (<code>[1, 576]</code> input tensor) cleared on utterance reset.</li>
+        <li><strong>Energy VAD</strong> (default fallback): zero-dependency RMS speech detector
+            when no ONNX VAD model is installed or when <code>vad.engine = "energy"</code>.</li>
+      </ul>
+      A configurable pre-roll buffer (default <code>300 ms</code>) prevents clipping word onsets.
+  </li>
+  <li><strong>Offline Codecs &amp; Private Recordings:</strong> Offline transcription decodes WAV,
+      MP3, FLAC, OGG, and M4A via <code>symphonia</code> and <code>hound</code> (validating bit
+      depth <code>1..=32</code>). Optional kept <code>.wav</code> recordings are written with
+      owner-only <code>0600</code> permissions.</li>
 </ul>
 
-<h2>2. Concurrent Transcription &amp; Post-Processing</h2>
+<h2>2. Concurrent Dictation Lifecycle</h2>
 <p>
-  When a speech segment closes in <code>VadStream</code> or <code>Fixed</code> mode,
-  <code>voicelayerd</code> dispatches transcription asynchronously on the active
-  <code>AsrEngine</code> without holding any global session lock. Audio is encoded to WAV in
-  memory (zero temp-file disk churn).
+  <code>voicelayerd</code> supports three segmentation strategies configured per session or in
+  <code>config.toml</code>: <code>vad_stream</code> (default), <code>one_shot</code> (records full
+  buffer and trims silence on stop), and <code>fixed</code> (periodic chunks).
 </p>
 <ul>
-  <li><strong>Prompt Biasing:</strong> Enabled entries from the SQLite <code>vocabulary</code>
-      table are formatted into a token-budgeted <code>initial_prompt</code> hint.</li>
-  <li><strong>Deterministic Cleanup:</strong> Known hallucination artifacts are stripped,
-      overlapping CJK/Latin segment boundaries are stitched cleanly, vocabulary aliases are
-      normalized to canonical casing, and spoken snippets expand verbatim.</li>
+  <li><strong>Overlap Protection:</strong> Starting a second dictation capture while one is active
+      returns HTTP <code>409 Conflict</code> rather than competing for the microphone.</li>
+  <li><strong>Bounded Concurrency &amp; Clean Cancel:</strong> Per-segment ASR tasks are bounded
+      by a <code>Semaphore(4)</code> and tracked via <code>AbortHandle</code>s. Calling
+      <code>POST /v1/sessions/dictation/{id}/cancel</code> stops audio capture and aborts every
+      in-flight segment task immediately.</li>
+  <li><strong>Explicit Failure Reporting:</strong> Errors during pipeline stop, collector join, or
+      segment transcription transition the session to <code>SessionState::Failed</code> and emit
+      <code>DaemonEvent::DictationFailed</code> so desktop and TUI clients never hang in a
+      transcribing state.</li>
+  <li><strong>In-Memory WAV Encoding:</strong> Segments are encoded to WAV in memory before
+      dispatching to <code>whisper-server</code> or <code>openai_http</code>, avoiding temporary
+      audio files on disk.</li>
+</ul>
+
+<h2>3. Deterministic Transcript Post-Processing</h2>
+<ol>
+  <li><strong>Token-Budgeted Prompt Biasing:</strong> Enabled entries from the SQLite
+      <code>vocabulary</code> table build an <code>initial_prompt</code> hint passed to ASR engines
+      that support prompt conditioning.</li>
+  <li><strong>Artifact Cleanup &amp; Stitching:</strong> Known ASR silence hallucinations are
+      stripped, and consecutive chunks are stitched cleanly with CJK/Latin boundary spacing rules.</li>
+  <li><strong>Vocabulary Normalization &amp; Snippet Expansion:</strong> Spoken aliases normalize
+      to canonical casing (optionally scoped by <code>app_scope</code>), and configured spoken
+      triggers expand verbatim via the SQLite <code>snippets</code> table.</li>
+</ol>
+
+<h2>4. Managed Models &amp; Streaming Clients</h2>
+<ul>
+  <li><strong><code>ModelManager</code>:</strong> Serializes concurrent downloads per model ID via
+      per-model locks, writes to unique <code>{filename}.{uuid}.part</code> temp files guarded by
+      an RAII <code>PartFileGuard</code> (automatic cleanup on cancel, network failure, or digest
+      mismatch), throttles SSE <code>ModelDownloadProgress</code> updates to 150 ms, computes and
+      records SHA-256 digests in SQLite, and enforces digest verification whenever a catalog entry
+      pins an expected SHA-256.</li>
+  <li><strong>UTF-8-Safe Bounded SSE Framing:</strong> Both <code>DaemonClient</code> and
+      <code>OpenAiCompatibleLlm</code> frame SSE events on raw bytes before decoding UTF-8 (safe for
+      split multi-byte CJK codepoints across TCP/UDS chunks), cap line/event buffers at 4 MiB, and
+      flush trailing frames on EOF.</li>
 </ul>
 </main>
+
+<footer class="vl-footer">
+  <a href="overview.html">&larr; Architecture Overview</a>
+  <a href="host-injection.html">Next: Host Injection &amp; Portals &rarr;</a>
+</footer>
 </body>
 </html>

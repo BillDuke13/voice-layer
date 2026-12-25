@@ -10,11 +10,13 @@
 <a class="vl-skip-link" href="#main">Skip to main content</a>
 <header class="vl-header">
   <a class="vl-brand" href="../index.html">VoiceLayer Docs</a>
-  <nav>
+  <nav aria-label="Primary">
     <a href="../index.html">Home</a>
     <a href="overview.html" aria-current="page">Architecture</a>
     <a href="inference-pipeline.html">Inference Pipeline</a>
     <a href="host-injection.html">Host Injection</a>
+    <a href="../guides/asr-providers.html">ASR &amp; Models</a>
+    <a href="../guides/desktop.html">Desktop</a>
     <a href="../guides/development.html">Development</a>
   </nav>
 </header>
@@ -22,33 +24,131 @@
 <h1>Architecture Overview</h1>
 <p>
   VoiceLayer v0.3 is a <strong>100% pure-Rust backend workspace</strong> paired with a lightweight
-  <strong>Tauri v2</strong> desktop application. All Python runtime dependencies and JSON-RPC
-  stdio worker processes have been removed.
+  <strong>Tauri v2</strong> desktop application. All clients (Studio, Floating HUD, Quick Action,
+  <code>vl</code> CLI, and Ratatui TUI) share one domain model and communicate with a single local
+  daemon (<code>voicelayerd</code>) over an owner-only Unix domain socket.
 </p>
 
-<h2>Crate Boundaries</h2>
+<h2>System Topology</h2>
+<pre><code>  Tauri v2 Desktop (vl-desktop)      CLI &amp; Ratatui TUI (vl)
+   Studio | HUD | Quick Action        dictate ptt | compose | doctor
+                \                           /
+                 +---- HTTP/1.1 + SSE -----+
+                   (owner-only Unix socket)
+                              |
+                        voicelayerd
+           /        /          |          \
+   voicelayer-  voicelayer- voicelayer- voicelayer-
+     audio      inference      host      storage
+   (cpal/VAD)  (ASR/LLM/Hub) (OS/Term) (SQLite FTS5)</code></pre>
+
+<h2>Workspace Crate Boundaries</h2>
 <table>
   <thead><tr><th>Crate / App</th><th>Responsibility</th></tr></thead>
   <tbody>
-    <tr><td><code>crates/voicelayer-core</code></td><td>Domain types (<code>CaptureSession</code>, <code>PreviewArtifact</code>, <code>InjectionPlan</code>, <code>ProviderDescriptor</code>) with <code>utoipa::ToSchema</code>, unified <code>config.toml</code> loader, and async UDS HTTP/1.1 + SSE <code>DaemonClient</code>.</td></tr>
-    <tr><td><code>crates/voicelayer-audio</code></td><td>Zero-allocation <code>cpal</code> capture, lock-free <code>ringbuf</code>, anti-aliased <code>rubato</code> Sinc resampler, 8-band Goertzel spectrum telemetry, 32 ms Silero/Energy VAD, and WAV/MP3/FLAC/OGG/M4A decoding.</td></tr>
-    <tr><td><code>crates/voicelayer-inference</code></td><td>Async <code>AsrEngine</code> &amp; <code>LlmEngine</code> traits, concurrent <code>ProviderRegistry</code>, managed <code>whisper-server</code>, OpenAI-compatible HTTP/SSE clients, feature-gated ONNX &amp; <code>whisper-rs</code> engines, deterministic post-processing, and SHA-256 checksum-tracked <code>ModelManager</code>.</td></tr>
-    <tr><td><code>crates/voicelayer-host</code></td><td>Ubuntu GNOME Wayland AT-SPI2 + XDG Portals, macOS <code>AXUIElement</code> + multi-type <code>NSPasteboard</code> + <code>CGEvent</code>, and <code>tmux</code>/WezTerm/Kitty/bracketed-paste terminal adapters.</td></tr>
-    <tr><td><code>crates/voicelayer-storage</code></td><td>Owner-only (<code>0600</code>) SQLite WAL database with FTS5 full-text search for history, personal vocabulary, spoken snippets, prompt presets, and installed models.</td></tr>
-    <tr><td><code>crates/voicelayerd</code></td><td>Axum <code>/v1</code> HTTP + SSE daemon bound to an owner-only Unix domain socket (<code>0700</code> dir / <code>0600</code> socket) with code-first OpenAPI 3.1 export.</td></tr>
-    <tr><td><code>crates/voicelayer-cli</code></td><td><code>vl</code> CLI and interactive <code>ratatui</code> terminal dictation studio with live waveform rendering.</td></tr>
-    <tr><td><code>apps/desktop</code></td><td>Tauri v2 Rust host (tray, hotkeys, SSE bridge) and React 19 + TypeScript + Tailwind CSS v4 frontend rendering Studio, floating HUD, and Quick Action surfaces.</td></tr>
+    <tr>
+      <td><code>crates/voicelayer-core</code></td>
+      <td>Shared domain types (<code>CaptureSession</code>, <code>PreviewArtifact</code>,
+          <code>InjectionPlan</code>, <code>ProviderDescriptor</code>, <code>EventEnvelope</code>)
+          with <code>utoipa::ToSchema</code>, unified <code>config.toml</code> loader/validator
+          (<code>deny_unknown_fields</code>, atomic <code>0600</code> writes,
+          <code>VOICELAYER_*</code> overrides), and UTF-8-safe bounded SSE UDS
+          <code>DaemonClient</code>.</td>
+    </tr>
+    <tr>
+      <td><code>crates/voicelayer-audio</code></td>
+      <td>Zero-allocation <code>cpal</code> capture, lock-free <code>ringbuf</code>,
+          anti-aliased <code>rubato</code> Sinc 16 kHz resampler, 30 Hz 8-band Goertzel spectrum
+          telemetry, 32 ms Silero v5 ONNX (<code>vad-onnx</code>) / Energy VAD, and
+          <code>symphonia</code>/<code>hound</code> audio codecs.</td>
+    </tr>
+    <tr>
+      <td><code>crates/voicelayer-inference</code></td>
+      <td>Async <code>AsrEngine</code> &amp; <code>LlmEngine</code> traits, concurrent
+          <code>ProviderRegistry</code>, crash-isolated managed <code>whisper-server</code>,
+          OpenAI-compatible HTTP/SSE clients (loopback-guarded <code>llama-server</code> autostart),
+          feature-gated <code>whisper_native</code> (<code>whisper-rs</code>), deterministic
+          post-processing, hardware profiling, and SHA-256 checksum-tracked
+          <code>ModelManager</code>.</td>
+    </tr>
+    <tr>
+      <td><code>crates/voicelayer-host</code></td>
+      <td>Ubuntu GNOME Wayland AT-SPI2 + XDG <code>RemoteDesktop</code> /
+          <code>GlobalShortcuts</code> portals + <code>wtype</code>/<code>ydotool</code> fallback;
+          macOS <code>AXUIElement</code>, <code>NSWorkspace</code>,
+          <code>CGPreflightListenEventAccess</code>, multi-type <code>NSPasteboard</code>,
+          <code>CGEvent</code>, and main-thread <code>global-hotkey</code>; plus
+          <code>tmux</code>/WezTerm/Kitty/bracketed-paste terminal adapters.</td>
+    </tr>
+    <tr>
+      <td><code>crates/voicelayer-storage</code></td>
+      <td>Owner-only (<code>0700</code> dir, <code>0600</code> <code>.db</code>/<code>-wal</code>/<code>-shm</code>)
+          SQLite WAL database with migrations, FTS5 full-text + punctuation-safe CJK
+          <code>LIKE</code> history search, vocabulary, snippets, 6 seeded + custom prompt presets,
+          and installed model metadata.</td>
+    </tr>
+    <tr>
+      <td><code>crates/voicelayerd</code></td>
+      <td>Axum <code>/v1</code> HTTP + SSE daemon bound to an owner-only Unix domain socket
+          (parent UID/non-symlink check + live-socket collision guard) with
+          <code>--export-openapi</code>.</td>
+    </tr>
+    <tr>
+      <td><code>crates/voicelayer-cli</code></td>
+      <td><code>vl</code> CLI covering diagnostics, models, dictation, offline transcription,
+          streaming workflows, host injection, knowledge CRUD, config management, and the
+          interactive Ratatui live dictation studio.</td>
+    </tr>
+    <tr>
+      <td><code>crates/voicelayer-testkit</code></td>
+      <td>Synthetic PCM waveform generators, temporary WAV writers, and HTML link extractor used
+          by workspace integration and doc-guard tests.</td>
+    </tr>
+    <tr>
+      <td><code>apps/desktop</code></td>
+      <td>Tauri v2 Rust host (<code>src-tauri</code>) and React 19 + TypeScript + Vite 6 +
+          Tailwind CSS v4 UI rendering Studio, Floating HUD, and Selection Quick Action.</td>
+    </tr>
   </tbody>
 </table>
 
-<h2>Code-First OpenAPI 3.1 Contract</h2>
+<h2>Local HTTP &amp; SSE API Surface (<code>/v1</code>)</h2>
 <p>
-  Every <code>/v1</code> route is annotated with <code>#[utoipa::path]</code> and composed through
-  <code>utoipa_axum::router::OpenApiRouter</code>. Running
-  <code>cargo run -p voicelayerd -- --export-openapi openapi/voicelayerd.v1.yaml</code> regenerates
-  the canonical YAML specification, and integration tests fail immediately if the committed file
-  drifts from the compiled routes.
+  Every route is annotated with <code>#[utoipa::path]</code>, composed via
+  <code>utoipa_axum::router::OpenApiRouter</code>, and exported to
+  <code>openapi/voicelayerd.v1.yaml</code>. All error responses follow RFC 9457
+  <code>application/problem+json</code> (<code>ProblemDetails</code>).
 </p>
+<table>
+  <thead><tr><th>Tag</th><th>Routes</th></tr></thead>
+  <tbody>
+    <tr><td>System</td><td><code>GET /v1/health</code>, <code>POST /v1/health/refresh</code>, <code>GET /v1/providers</code>, <code>GET /v1/audio/devices</code>, <code>GET /v1/config</code>, <code>PATCH /v1/config</code>, <code>GET /v1/events/stream</code>, <code>GET /v1/openapi.json</code></td></tr>
+    <tr><td>Sessions</td><td><code>GET /v1/sessions</code>, <code>POST /v1/sessions/dictation/start</code>, <code>POST /v1/sessions/dictation/{id}/stop</code>, <code>POST /v1/sessions/dictation/{id}/cancel</code>, <code>POST /v1/transcriptions</code></td></tr>
+    <tr><td>Workflows</td><td><code>POST /v1/workflows/compose</code>, <code>POST /v1/workflows/rewrite</code>, <code>POST /v1/workflows/translate</code>, <code>POST /v1/workflows/selection-action</code></td></tr>
+    <tr><td>Host</td><td><code>GET /v1/host/context</code>, <code>POST /v1/inject/plan</code>, <code>POST /v1/inject/execute</code>, <code>POST /v1/inject/paste-last</code></td></tr>
+    <tr><td>Models</td><td><code>GET /v1/models</code>, <code>POST /v1/models/{id}/pull</code>, <code>POST /v1/models/{id}/activate</code>, <code>DELETE /v1/models/{id}</code></td></tr>
+    <tr><td>Knowledge</td><td><code>GET/POST /v1/vocabulary</code>, <code>DELETE /v1/vocabulary/{id}</code>, <code>GET/POST /v1/snippets</code>, <code>DELETE /v1/snippets/{id}</code>, <code>GET/POST /v1/presets</code>, <code>DELETE /v1/presets/{id}</code>, <code>GET /v1/history</code>, <code>DELETE /v1/history/{id}</code></td></tr>
+  </tbody>
+</table>
+
+<h2>Configuration &amp; Storage Isolation</h2>
+<ul>
+  <li><strong>Config layering:</strong> Defaults &rarr; <code>config.toml</code> (strict
+      <code>deny_unknown_fields</code>) &rarr; non-empty <code>VOICELAYER_*</code> environment
+      overrides &rarr; CLI flags (<code>--config</code>, <code>--socket</code>).</li>
+  <li><strong>Runtime socket path:</strong> Uses <code>$XDG_RUNTIME_DIR/voicelayer/daemon.sock</code>
+      (or platform runtime directory), falling back to a UID-scoped temp directory
+      (<code>/tmp/voicelayer-&lt;uid&gt;</code>) rather than a shared temp path.</li>
+  <li><strong>Startup safety:</strong> <code>serve_unix_socket</code> refuses non-directory or
+      foreign-UID parent paths, probes existing sockets via <code>UnixStream::connect</code> before
+      unlinking so a second instance never clobbers a live daemon, and fails fast if an explicit or
+      existing <code>config.toml</code> cannot parse or validate.</li>
+</ul>
 </main>
+
+<footer class="vl-footer">
+  <span>VoiceLayer v0.3 Architecture</span>
+  <a href="inference-pipeline.html">Next: Audio &amp; Inference Pipeline &rarr;</a>
+</footer>
 </body>
 </html>

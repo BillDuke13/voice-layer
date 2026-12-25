@@ -10,11 +10,13 @@
 <a class="vl-skip-link" href="#main">Skip to main content</a>
 <header class="vl-header">
   <a class="vl-brand" href="../index.html">VoiceLayer Docs</a>
-  <nav>
+  <nav aria-label="Primary">
     <a href="../index.html">Home</a>
-    <a href="asr-providers.html">ASR providers</a>
-    <a href="llm-provider.html" aria-current="page">LLM provider</a>
+    <a href="../architecture/overview.html">Architecture</a>
+    <a href="asr-providers.html">ASR &amp; Models</a>
+    <a href="llm-provider.html" aria-current="page">LLM Workflows</a>
     <a href="desktop.html">Desktop</a>
+    <a href="services.html">Services</a>
     <a href="development.html">Development</a>
   </nav>
 </header>
@@ -22,24 +24,85 @@
 <h1>LLM Workflows &amp; Token Streaming</h1>
 <p>
   Compose, Rewrite, Translate, and Selection Quick Action workflows connect to any
-  OpenAI-compatible <code>/v1/chat/completions</code> server (such as local
-  <code>llama-server</code>, Ollama, vLLM, or an optional cloud provider). When no LLM is
-  configured, dictation continues unaffected and workflow endpoints return a graceful
-  <code>PreviewStatus::NeedsProvider</code> response.
+  OpenAI-compatible <code>/v1/chat/completions</code> server (local <code>llama-server</code>,
+  Ollama, vLLM, or an optional cloud provider). When no LLM is configured, live dictation continues
+  unaffected and workflow endpoints return a graceful <code>PreviewStatus::NeedsProvider</code>
+  response.
 </p>
 
-<h2>Configuration (<code>config.toml</code>)</h2>
+<h2>Workflow Capabilities</h2>
+<table>
+  <thead><tr><th>Workflow</th><th>Endpoint &amp; CLI</th><th>Options</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>Compose</strong></td>
+      <td><code>POST /v1/workflows/compose</code><br/><code>vl compose</code></td>
+      <td>Archetypes: <code>email</code>, <code>cover_letter</code>, <code>daily_report</code>,
+          <code>issue</code>, <code>pull_request_description</code>, <code>prompt</code>,
+          <code>technical_summary</code>, <code>custom</code>; optional <code>preset_id</code> and
+          <code>output_language</code>.</td>
+    </tr>
+    <tr>
+      <td><strong>Rewrite</strong></td>
+      <td><code>POST /v1/workflows/rewrite</code><br/><code>vl rewrite</code></td>
+      <td>Styles: <code>more_formal</code>, <code>shorter</code>, <code>politer</code>,
+          <code>more_technical</code>, <code>fix_grammar</code>, <code>translate</code>,
+          <code>custom</code>; optional custom instruction or <code>preset_id</code>.</td>
+    </tr>
+    <tr>
+      <td><strong>Translate</strong></td>
+      <td><code>POST /v1/workflows/translate</code><br/><code>vl translate --to &lt;LANG&gt;</code></td>
+      <td>Preserves Markdown, code spans, URLs, and line breaks when
+          <code>preserve_formatting = true</code>.</td>
+    </tr>
+    <tr>
+      <td><strong>Selection Quick Action</strong></td>
+      <td><code>POST /v1/workflows/selection-action</code><br/><code>vl quick-action</code></td>
+      <td>Reads the focused application's selected text via <code>voicelayer-host</code> (or
+          accepts explicit <code>source_text</code>) and optionally replaces it in place.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>Prompt Presets</h2>
+<p>
+  <code>voicelayer-storage</code> seeds six built-in prompt presets on first launch and supports
+  custom user presets via <code>vl presets list|add|rm</code> or <code>/v1/presets</code>. Selecting
+  a preset chip in Studio Workflows passes its <code>preset_id</code> directly to the daemon.
+</p>
+
+<h2>Configuration &amp; Managed <code>llama-server</code> Autostart</h2>
 <pre><code>[llm]
 endpoint = "http://127.0.0.1:8080/v1"
 model = "gemma-4-e4b"
 temperature = 0.2
-stream = true</code></pre>
+stream = true
+timeout_seconds = 60
+
+# Optional loopback-only daemon-managed llama-server autostart:
+auto_start = false
+# server_bin = "/usr/local/bin/llama-server"
+# model_path = "~/.local/share/voicelayer/models/gemma-4-e4b-q4_k_m.gguf"
+# hf_repo = "ggml-org/gemma-4-E4B-it-GGUF"
+server_args = []</code></pre>
+<div class="vl-callout">
+  <strong>Security &amp; disconnect safety.</strong> Automatic <code>llama-server</code> spawning is
+  allowed only when <code>llm.endpoint</code> parses strictly as a loopback HTTP(S) host
+  (<code>127.0.0.1</code>, <code>localhost</code>, or <code>[::1]</code>). During SSE streaming,
+  if the client disconnects mid-generation, the daemon aborts finalization so a cancelled request
+  never triggers post-disconnect history persistence or <code>auto_inject</code>.
+</div>
 
 <h2>Streaming CLI Examples</h2>
 <pre><code>vl compose --archetype email "let the team know v0.3 shipped"
 vl rewrite --style more-technical &lt; draft.md
-vl translate --to Japanese "Keep code identifiers untouched."
+vl translate --to Japanese --preserve-formatting "Keep code identifiers untouched."
 vl quick-action "make this concise" --auto-inject</code></pre>
 </main>
+
+<footer class="vl-footer">
+  <a href="asr-providers.html">&larr; ASR Providers &amp; Models</a>
+  <a href="desktop.html">Next: Desktop App &amp; Hotkeys &rarr;</a>
+</footer>
 </body>
 </html>

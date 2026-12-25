@@ -76,6 +76,8 @@ fn docs_and_manifests_contain_no_legacy_python_or_iced_references() {
     let root = repo_root();
     let mut targets = vec![
         root.join("README.md"),
+        root.join("apps/desktop/README.md"),
+        root.join("SECURITY.md"),
         root.join("CLAUDE.md"),
         root.join("openapi/voicelayerd.v1.yaml"),
         root.join("config/config.toml.example"),
@@ -96,6 +98,9 @@ fn docs_and_manifests_contain_no_legacy_python_or_iced_references() {
         "iced GUI",
         "whisper-cli",
         "record-transcribe",
+        "transcribe-rs",
+        "0.2.x",
+        "BillDuke13/voice-layer",
     ];
 
     for path in targets {

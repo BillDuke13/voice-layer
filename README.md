@@ -1,22 +1,33 @@
 # VoiceLayer
 
-**Local-first, pure-Rust voice composition layer for Ubuntu GNOME Wayland and macOS Apple Silicon.**
+**Local-first, 100% pure-Rust voice composition layer for Ubuntu GNOME Wayland and macOS Apple Silicon.**
 
-VoiceLayer goes beyond basic speech-to-text dictation. Built entirely in Rust with a lightweight Tauri v2 desktop shell and Ratatui terminal studio, it delivers sub-second local transcription, real-time audio waveform feedback, structured voice composition, focused-selection Quick Actions, searchable SQLite + FTS5 history, personal vocabulary & spoken snippets, and semantic OS text injection across GUI applications and terminal multiplexers.
+VoiceLayer turns spoken voice into ready-to-insert text across editors, browsers, IDEs, and terminal multiplexers. Built as a unified Rust workspace (`voicelayerd`, `vl`) paired with a lightweight Tauri v2 desktop app (`vl-desktop`), it delivers low-latency streaming dictation, real-time 8-band audio telemetry, structured LLM composition and rewrites, focused-selection Quick Actions, searchable local SQLite + FTS5 history, personal vocabulary biasing, spoken snippets, and semantic OS host injection.
 
 ---
 
 ## Key Capabilities (v0.3)
 
-- **100% Pure Rust Runtime (Zero Python Dependency)**: Single native daemon (`voicelayerd`), CLI/TUI (`vl`), and Tauri v2 desktop app (`vl-desktop`).
-- **Real-Time Audio & 32 ms Streaming VAD**: Zero-allocation `cpal` capture feeding a lock-free `ringbuf`, anti-aliased `rubato` Sinc resampling to 16 kHz, 8-band 30 Hz Goertzel level telemetry, and frame-level Silero ONNX / Energy VAD with pre-roll buffering.
-- **Multi-Engine Local ASR & Model Manager**: Managed `whisper-server` (crash-isolated), OpenAI-compatible HTTP/SSE endpoints, and feature-gated native `whisper-rs` (`whisper_native`) engine, backed by `vl models list|pull|use|rm` with SHA-256 checksum recording (and pinned-digest verification).
+- **100% Pure-Rust Runtime (Zero Python Dependency)**: Single native daemon (`voicelayerd`), CLI and Ratatui terminal studio (`vl`), and Tauri v2 multi-window desktop suite (`vl-desktop`).
+- **Zero-Allocation Capture & 32 ms Streaming VAD**: `cpal` microphone capture writes mono frames into a lock-free `ringbuf`, resamples to 16 kHz via anti-aliased `rubato` Sinc interpolation, emits 30 Hz 8-band Goertzel spectrum telemetry over SSE, and segments speech with frame-level Silero v5 ONNX VAD (feature-gated `vad-onnx`) or built-in Energy VAD plus pre-roll buffering.
+- **Pluggable Local & Remote ASR + Model Manager**:
+  - `whisper_server` (default): crash-isolated local `whisper.cpp` HTTP server with optional daemon-managed autostart.
+  - `whisper_native`: feature-gated (`--features native-whisper`) in-process `whisper-rs` execution with cached `WhisperContext`.
+  - `openai_http`: optional local or remote OpenAI-compatible `/v1/audio/transcriptions` endpoint.
+  - Managed local weights via `vl models` and the Studio Models tab with per-model pull locking, atomic `.part` cleanup, and SHA-256 checksum recording (enforcing pinned digests when specified).
+- **Structured Composition, Rewrite, Translate & Quick Action**:
+  - Connect any local (`llama-server`, Ollama, vLLM) or optional cloud OpenAI-compatible `/v1/chat/completions` server with native UTF-8-safe SSE token streaming and disconnect-safe cancellation.
+  - Eight Compose archetypes, seven Rewrite styles, formatting-preserving Translation, customizable SQLite Prompt Presets, and focused-selection in-place Quick Actions.
 - **End-to-End Host Injection & Selection Reading**:
-  - **Ubuntu GNOME Wayland**: AT-SPI2 semantic `EditableText` insertion & selection reading, XDG `RemoteDesktop` Portal synthetic paste, `wtype`/`ydotool` fallback, and safe clipboard restoration.
-  - **macOS Apple Silicon**: `AXUIElement` direct insertion & selection reading, multi-type `NSPasteboard` snapshot/restore with `org.nspasteboard.TransientType` markers, and `CGEvent` `Cmd+V`.
-  - **Terminals**: Native `tmux` (`load-buffer` + `paste-buffer -d -p`), `WezTerm`, `Kitty`, and ANSI bracketed paste with strict `auto_submit = false` safety default.
-- **Tauri v2 Multi-Window Desktop App**: Studio (`Dictation`, `Workflows`, `Models`, `Dictionary`, `History`, `Doctor`, `Settings`), frameless floating live-waveform HUD pill, Spotlight Selection Quick Action bar, native system tray, and XDG `GlobalShortcuts` Hold-to-Talk / Toggle hotkeys.
-- **Code-First OpenAPI 3.1**: Generated directly from `voicelayerd` Axum routes via `utoipa-axum` and verified in CI against [`openapi/voicelayerd.v1.yaml`](openapi/voicelayerd.v1.yaml).
+  - **Ubuntu GNOME Wayland (primary target)**: AT-SPI2 semantic `EditableText` insertion and `TextProxy` selection reading, XDG `RemoteDesktop` Portal synthetic paste (`Ctrl+V` / `Ctrl+Shift+V`) with guaranteed modifier release, XDG `GlobalShortcuts` Hold-to-Talk (`Activated`/`Deactivated`) and Toggle shortcuts, `wtype`/`ydotool` fallback, and unchanged-only clipboard restoration.
+  - **macOS Apple Silicon**: `AXUIElement` direct insertion and selection reading, `NSWorkspace` frontmost app detection, `CGPreflightListenEventAccess` permission reporting, multi-type `NSPasteboard` snapshot/restore tagged with `org.nspasteboard.TransientType` and `org.nspasteboard.AutoGeneratedType`, `CGEvent` `Cmd+V`, and main-thread `global-hotkey` registration.
+  - **Terminals**: Native `tmux` (`load-buffer` + `paste-buffer -d -p -r` with unique buffer names), `WezTerm`, `Kitty`, and breakout-safe ANSI bracketed paste with strict `auto_submit = false` default and CLI option-injection validation.
+- **Tauri v2 Desktop App (`apps/desktop`)**:
+  - **Studio (`main`)**: 7 tabs (`Dictation`, `Workflows`, `Models`, `Dictionary`, `History`, `Doctor`, `Settings`).
+  - **Floating HUD (`hud`)**: frameless, non-activating live-waveform capsule.
+  - **Selection Quick Action (`quick-action`)**: captures the underlying focused selection *before* showing the command bar and hides *before* injecting the replacement.
+  - **System Tray**: quick dictation toggle, paste-last, Quick Action, Studio toggle, and hide-on-close lifecycle across all three windows.
+- **Code-First OpenAPI 3.1**: Generated directly from `voicelayerd` Axum routes via `utoipa-axum` and verified against [`openapi/voicelayerd.v1.yaml`](openapi/voicelayerd.v1.yaml).
 
 ---
 
@@ -24,17 +35,24 @@ VoiceLayer goes beyond basic speech-to-text dictation. Built entirely in Rust wi
 
 ```text
 crates/
-├── voicelayer-core        # Domain types (ToSchema), unified config.toml, async UDS DaemonClient
-├── voicelayer-audio       # cpal + ringbuf capture, rubato Sinc resampler, 8-band DSP, 32ms VAD, codecs
-├── voicelayer-inference   # AsrEngine / LlmEngine traits, whisper-server, OpenAI SSE, ONNX/Whisper, ModelManager
-├── voicelayer-host        # Linux AT-SPI2 + XDG Portals, macOS AX/NSPasteboard, tmux/WezTerm/Kitty
-├── voicelayer-storage     # Owner-only (0600) SQLite WAL + FTS5 history, vocab, snippets, presets
-├── voicelayerd            # Local /v1 Axum HTTP + SSE daemon over Unix domain socket + OpenAPI export
-├── voicelayer-cli         # `vl` CLI and Ratatui 0.30 live dictation terminal studio
-└── voicelayer-testkit     # Shared synthetic PCM fixtures and test utilities
+├── voicelayer-core        # Domain schemas (ToSchema), unified config.toml + env overrides, UDS DaemonClient
+├── voicelayer-audio       # cpal + ringbuf capture, rubato Sinc resampler, 8-band Goertzel DSP, 32 ms VAD, codecs
+├── voicelayer-inference   # AsrEngine / LlmEngine traits, whisper-server, OpenAI SSE, whisper-rs, postprocess, ModelManager
+├── voicelayer-host        # Linux AT-SPI2 + XDG Portals, macOS AX/NSPasteboard/global-hotkey, tmux/WezTerm/Kitty
+├── voicelayer-storage     # Owner-only (0600) SQLite WAL + FTS5 history, vocabulary, snippets, presets, installed models
+├── voicelayerd            # Owner-only UDS /v1 Axum HTTP + SSE daemon + OpenAPI 3.1 exporter
+├── voicelayer-cli         # `vl` CLI and interactive Ratatui 0.30 live dictation terminal studio
+└── voicelayer-testkit     # Deterministic synthetic PCM fixtures and HTML link test helpers
 apps/
-└── desktop/               # Tauri v2 host (src-tauri) + React 19 / TypeScript / Vite 6 / Tailwind v4 UI
+└── desktop/               # Tauri v2 Rust shell (src-tauri) + React 19 / TypeScript / Vite 6 / Tailwind CSS v4 UI
+config/                    # Schema-validated config.toml.example
+docs/                      # Standalone HTML architecture references and operator guides
+openapi/                   # Canonical code-first OpenAPI 3.1 schema (voicelayerd.v1.yaml)
+systemd/ & launchd/        # Linux systemd user units and macOS LaunchAgent template
+scripts/                   # Pure-bash installer and whisper-server launcher
 ```
+
+See [Architecture Overview](docs/architecture/overview.html) and [apps/desktop/README.md](apps/desktop/README.md) for subsystem details.
 
 ---
 
@@ -42,73 +60,165 @@ apps/
 
 ### Prerequisites
 
-- **Rust** `1.100+` (MSRV) & **pnpm** `12+` / **Node.js** `22+`
-- **Ubuntu 24.04+** system libraries for audio, D-Bus, and Tauri WebKitGTK:
+- **Rust** `1.100+` (MSRV, Rust 2024 edition)
+- **Node.js** `22+` and **pnpm** `12+` (for building the Tauri v2 frontend bundle)
+- **Ubuntu 24.04+** system libraries (audio, D-Bus, WebKitGTK / GTK3):
   ```bash
-  sudo apt-get install -y pkg-config libasound2-dev libdbus-1-dev \
-    libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
+  sudo apt-get update && sudo apt-get install -y \
+    pkg-config libasound2-dev libdbus-1-dev \
+    libwebkit2gtk-4.1-dev libgtk-3-dev \
+    libayatana-appindicator3-dev librsvg2-dev libssl-dev
   ```
+- **macOS (Apple Silicon)**: Xcode Command Line Tools (`xcode-select --install`). Grant **Microphone**, **Accessibility**, and **Input Monitoring** permissions to `vl-desktop` / your terminal in *System Settings -> Privacy & Security*.
 
 ### Build & Run from Source
 
 ```bash
-# 1. Build the desktop UI bundle
-pnpm --dir apps/desktop install
+git clone https://github.com/memenow/voice-layer.git
+cd voice-layer
+
+# 1. Build the desktop UI bundle (embedded by Tauri)
+pnpm --dir apps/desktop install --frozen-lockfile
 pnpm --dir apps/desktop build
 
 # 2. Start the local daemon
 cargo run -p voicelayerd
 
-# 3. Inspect hardware, audio devices, host permissions, and providers
+# 3. Verify environment, portals, audio devices, and providers
 cargo run -p voicelayer-cli -- doctor
 
 # 4. Launch the interactive terminal dictation studio
 cargo run -p voicelayer-cli -- dictate ptt
 
-# 5. Or launch the Tauri v2 desktop app
+# 5. Or launch the Tauri v2 desktop application
 cargo run -p voicelayer-desktop
 ```
 
-Or install all release binaries (`voicelayerd`, `vl`, `vl-desktop`) and user systemd service via:
+### Automated User Install (Linux & macOS)
+
+Install release binaries (`voicelayerd`, `vl`, `vl-desktop`, `voicelayer-whisper-server-run.sh`), initialize `config.toml` (`0600`), and set up systemd user units (Linux) or a rendered LaunchAgent plist (macOS):
 
 ```bash
 ./scripts/install.sh
 ```
 
+See [User Services Guide](docs/guides/services.html) for enabling systemd / launchd services.
+
 ---
 
-## Common CLI Workflows (`vl`)
+## CLI Reference (`vl`)
+
+Global flags: `--socket <PATH>` (or `VOICELAYER_SOCKET`) and `--json` (machine-readable output).
 
 ```bash
-vl doctor                                         # Check hardware, portals, AT-SPI2, audio & providers
-vl models list                                    # Browse local ASR/VAD model catalog
-vl models pull whisper-large-v3-turbo-q5_0        # Download & SHA-256 verify a local model
-vl models use whisper-large-v3-turbo-q5_0         # Activate model and hot-reload config.toml
-vl dictate ptt --target terminal-tmux             # Interactive Ratatui live waveform dictation
-vl transcribe recording.m4a                       # Offline multi-format audio transcription
-vl compose --archetype email "thank the team..."  # Stream composed draft to stdout
-vl rewrite --style more-technical < draft.txt     # Rewrite via local or cloud OpenAI-compatible LLM
-vl quick-action "make shorter" --auto-inject      # Transform currently selected text in-place
-vl history search "VoiceLayer"                    # Instant SQLite FTS5 transcript search
-vl vocab add "AT-SPI2" --alias "at spi 2"         # Add custom term for prompt bias & normalization
-vl snippets add "my sig" "-- Sent via VoiceLayer" # Add spoken phrase expansion
-vl paste-last                                     # Re-inject the latest transcript
+# Diagnostics & Providers
+vl doctor                                              # Probe hardware, portals, AT-SPI2/AX, audio & providers
+vl providers                                           # List registered ASR and LLM providers
+
+# Local Model Management
+vl models list                                         # Inspect catalog, installed models, and active state
+vl models pull whisper-large-v3-turbo-q5_0             # Download model, record SHA-256 (verify if pinned)
+vl models use whisper-large-v3-turbo-q5_0              # Activate model and hot-reload config.toml
+vl models rm whisper-large-v3-turbo-q5_0               # Remove downloaded model from disk and SQLite
+
+# Live Dictation & File Transcription
+vl dictate ptt --target auto --mode vad-stream         # Interactive Ratatui TUI with live 8-band waveform
+vl dictate ptt --target terminal-tmux                  # Dictate and bracketed-paste into active tmux pane
+vl dictate start --mode one-shot --auto-inject         # Scripted session start (prints session UUID)
+vl dictate stop <SESSION_ID>                           # Finalize, post-process, store, and inject
+vl dictate cancel <SESSION_ID>                         # Abort capture and in-flight ASR tasks immediately
+vl transcribe recording.m4a --language en              # Offline WAV/MP3/FLAC/OGG/M4A transcription
+
+# LLM Composition, Rewrite, Translate & Quick Action (stream tokens to stdout by default)
+vl compose --archetype email "thank the team for v0.3"
+vl rewrite --style more-technical < draft.txt
+vl translate --to Japanese --preserve-formatting < notes.md
+vl quick-action "make shorter" --auto-inject           # Read focused selection, rewrite, replace in place
+
+# Host Injection & Knowledge Base
+vl inject --plan --target terminal-tmux "git status"   # Dry-run InjectionPlan without side effects
+vl inject --target gui-accessible "Hello VoiceLayer"   # Direct host injection
+vl paste-last                                          # Re-inject latest history entry
+vl history list --limit 20
+vl history search "VoiceLayer"                         # SQLite FTS5 + CJK search
+vl vocab add "AT-SPI2" --alias "at spi 2" --boost 2.0  # Prompt bias & canonical casing rule
+vl snippets add "my sig" "-- Sent via VoiceLayer"      # Spoken trigger phrase expansion
+vl presets list                                        # View built-in and custom workflow presets
+
+# Configuration
+vl config path | show | init
+vl config set asr.whisper_server.auto_start true
 ```
+
+---
+
+## Local Daemon API (`/v1`)
+
+`voicelayerd` listens on an owner-only Unix domain socket (`$XDG_RUNTIME_DIR/voicelayer/daemon.sock` on Linux, or platform runtime / UID-scoped temp directory on macOS). Errors use RFC 9457 `application/problem+json`.
+
+| Group | Endpoints |
+| --- | --- |
+| **System** | `GET /v1/health`, `POST /v1/health/refresh`, `GET /v1/providers`, `GET /v1/audio/devices`, `GET /v1/config`, `PATCH /v1/config`, `GET /v1/events/stream` (SSE), `GET /v1/openapi.json` |
+| **Sessions** | `GET /v1/sessions`, `POST /v1/sessions/dictation/start`, `POST /v1/sessions/dictation/{id}/stop`, `POST /v1/sessions/dictation/{id}/cancel`, `POST /v1/transcriptions` |
+| **Workflows** | `POST /v1/workflows/compose`, `POST /v1/workflows/rewrite`, `POST /v1/workflows/translate`, `POST /v1/workflows/selection-action` (JSON or SSE when `stream=true`) |
+| **Host** | `GET /v1/host/context`, `POST /v1/inject/plan`, `POST /v1/inject/execute`, `POST /v1/inject/paste-last` |
+| **Models** | `GET /v1/models`, `POST /v1/models/{id}/pull`, `POST /v1/models/{id}/activate`, `DELETE /v1/models/{id}` |
+| **Knowledge** | `GET/POST /v1/vocabulary`, `DELETE /v1/vocabulary/{id}`, `GET/POST /v1/snippets`, `DELETE /v1/snippets/{id}`, `GET/POST /v1/presets`, `DELETE /v1/presets/{id}`, `GET /v1/history`, `DELETE /v1/history/{id}` |
+
+Full schema: [`openapi/voicelayerd.v1.yaml`](openapi/voicelayerd.v1.yaml).
+
+---
+
+## Configuration & Environment Overrides
+
+Configuration lives in a single schema-validated `config.toml` (see [`config/config.toml.example`](config/config.toml.example)):
+
+- **Linux**: `~/.config/voicelayer/config.toml`
+- **macOS**: `~/Library/Application Support/com.memenow.voicelayer/config.toml`
+
+Updates via `PATCH /v1/config` or Studio Settings validate, write atomically with `0600` permissions, hot-reload inference engines, and broadcast `DaemonEvent::ConfigUpdated`. Non-empty environment variables override `config.toml`:
+
+| Variable | Effect |
+| --- | --- |
+| `VOICELAYER_SOCKET` / `VOICELAYER_SOCKET_PATH` | Override daemon Unix domain socket path |
+| `VOICELAYER_DATA_DIR`, `VOICELAYER_MODELS_DIR` | Override SQLite/recordings and downloaded models directories |
+| `VOICELAYER_LOG_LEVEL` | Tracing filter (`error`, `warn`, `info`, `debug`, `trace`) |
+| `VOICELAYER_AUDIO_DEVICE`, `VOICELAYER_VAD_MODEL_PATH` | Select microphone name and Silero ONNX VAD model path |
+| `VOICELAYER_ASR_PROVIDER`, `VOICELAYER_ASR_MODEL`, `VOICELAYER_ASR_LANGUAGE` | Set default ASR provider (`whisper_server`, `whisper_native`, `openai_http`), model ID, and language hint |
+| `VOICELAYER_WHISPER_SERVER_HOST`, `VOICELAYER_WHISPER_SERVER_PORT`, `VOICELAYER_WHISPER_SERVER_AUTO_START`, `VOICELAYER_WHISPER_SERVER_BIN`, `VOICELAYER_WHISPER_MODEL_PATH` | Configure external or daemon-managed `whisper-server` |
+| `VOICELAYER_OPENAI_ASR_ENDPOINT`, `VOICELAYER_OPENAI_ASR_MODEL`, `VOICELAYER_OPENAI_ASR_API_KEY` | Configure optional OpenAI-compatible ASR endpoint |
+| `VOICELAYER_LLM_ENDPOINT`, `VOICELAYER_LLM_MODEL`, `VOICELAYER_LLM_API_KEY` | Configure local or cloud OpenAI-compatible LLM endpoint |
+| `VOICELAYER_LLM_AUTO_START`, `VOICELAYER_LLAMA_SERVER_BIN`, `VOICELAYER_LLAMA_MODEL_PATH`, `VOICELAYER_LLAMA_HF_REPO` | Configure loopback-only daemon-managed `llama-server` autostart |
+
+---
+
+## Security & Privacy Model
+
+- **Local-First Isolation**: The daemon binds only to a local Unix domain socket (`0700` parent directory verified for current-UID ownership and non-symlink type, `0600` socket file, live-daemon collision check before unlinking stale sockets).
+- **Owner-Only Persistence**: `config.toml` (which may hold optional API keys), SQLite WAL files (`.db`, `-wal`, `-shm`), and optional kept `.wav` recordings are written with `0600` permissions.
+- **Terminal & Injection Safety**: `TerminalBracketedPaste` strips embedded `\x1b[200~` and `\x1b[201~` breakout sequences; `tmux`, `WezTerm`, and `Kitty` reject flag/option-like target IDs; terminal injection defaults strictly to `auto_submit = false`.
+- **Loopback Autostart Guard**: Automatic `llama-server` spawning only runs when `llm.endpoint` parses strictly as a loopback HTTP(S) host (`127.0.0.1`, `localhost`, or `[::1]`).
+- **Vulnerability Reporting**: See [`SECURITY.md`](SECURITY.md).
 
 ---
 
 ## Documentation
 
-- [Documentation Hub](docs/index.html)
-- [Architecture Overview](docs/architecture/overview.html)
-- [Audio & Inference Pipeline](docs/architecture/inference-pipeline.html)
-- [Host Injection & Portals](docs/architecture/host-injection.html)
-- [ASR Providers & Models](docs/guides/asr-providers.html)
-- [LLM Workflows](docs/guides/llm-provider.html)
-- [Desktop App & Global Shortcuts](docs/guides/desktop.html)
-- [Systemd & launchd Services](docs/guides/services.html)
-- [Development & Verification](docs/guides/development.html)
-- [Canonical OpenAPI 3.1 Schema](openapi/voicelayerd.v1.yaml)
+| Document | Topic |
+| --- | --- |
+| [Documentation Hub](docs/index.html) | Top-level operator and contributor portal |
+| [Architecture Overview](docs/architecture/overview.html) | Workspace topology, crate boundaries, storage, and OpenAPI 3.1 contract |
+| [Audio & Inference Pipeline](docs/architecture/inference-pipeline.html) | Real-time DSP, 32 ms Silero/Energy VAD, concurrent ASR, post-processing, and `ModelManager` |
+| [Host Injection & Portals](docs/architecture/host-injection.html) | Ubuntu Wayland AT-SPI2/XDG Portals, macOS AX/NSPasteboard/hotkeys, and terminal safety |
+| [ASR Providers & Models](docs/guides/asr-providers.html) | `whisper_server`, `whisper_native`, `openai_http`, model catalog, and `vl models` |
+| [LLM Workflows & Streaming](docs/guides/llm-provider.html) | Compose, Rewrite, Translate, Quick Action, presets, and `llama-server` setup |
+| [Desktop App & Global Shortcuts](docs/guides/desktop.html) | Tauri v2 Studio, HUD, Quick Action, tray lifecycle, and Linux/macOS hotkeys |
+| [Desktop App Developer README](apps/desktop/README.md) | Tauri v2 + React 19 frontend scripts, IPC bridge, and browser preview mode |
+| [User Services (Linux & macOS)](docs/guides/services.html) | `scripts/install.sh`, hardened systemd user units, and macOS LaunchAgent setup |
+| [Development & Verification](docs/guides/development.html) | Contributor fork flow, verification chain, feature flags, and schema/doc guards |
+| [Contributor Instructions](CLAUDE.md) | Engineering defaults, domain vocabulary, and verification commands (`AGENTS.md` symlink) |
+| [Canonical OpenAPI 3.1 Schema](openapi/voicelayerd.v1.yaml) | Complete local `/v1` HTTP and SSE API specification |
+| [Security Policy](SECURITY.md) | Supported versions, local threat model, and private vulnerability reporting |
 
 ---
 

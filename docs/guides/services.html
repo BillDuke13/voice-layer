@@ -10,30 +10,55 @@
 <a class="vl-skip-link" href="#main">Skip to main content</a>
 <header class="vl-header">
   <a class="vl-brand" href="../index.html">VoiceLayer Docs</a>
-  <nav>
+  <nav aria-label="Primary">
     <a href="../index.html">Home</a>
-    <a href="development.html">Development</a>
-    <a href="services.html" aria-current="page">Services</a>
+    <a href="../architecture/overview.html">Architecture</a>
+    <a href="asr-providers.html">ASR &amp; Models</a>
+    <a href="llm-provider.html">LLM Workflows</a>
     <a href="desktop.html">Desktop</a>
+    <a href="services.html" aria-current="page">Services</a>
+    <a href="development.html">Development</a>
   </nav>
 </header>
 <main id="main">
 <h1>User Services (Linux &amp; macOS)</h1>
 
 <h2>Automated Installation</h2>
-<p>Run <code>./scripts/install.sh</code> to build release binaries (<code>voicelayerd</code>,
-   <code>vl</code>, <code>vl-desktop</code>), install them into <code>~/.local/bin</code>, initialize
-   your platform <code>config.toml</code>, and install the Linux systemd user units or render the
-   macOS LaunchAgent plist automatically.</p>
+<p>
+  Run <code>./scripts/install.sh</code> from the repository root to build the desktop bundle and
+  release binaries (<code>voicelayerd</code>, <code>vl</code>, <code>vl-desktop</code>), install
+  them plus <code>voicelayer-whisper-server-run.sh</code> into <code>~/.local/bin</code> (override
+  with <code>VOICELAYER_PREFIX</code>), initialize your platform <code>config.toml</code> with
+  <code>0600</code> permissions inside <code>0700</code> directories, and install the Linux systemd
+  user units or render the macOS LaunchAgent plist automatically.
+</p>
+<pre><code>./scripts/install.sh</code></pre>
 
 <h2>Linux (systemd user service)</h2>
+<p>
+  <code>systemd/voicelayerd.service</code> runs with <code>NoNewPrivileges=true</code>,
+  <code>ProtectSystem=strict</code>, <code>RuntimeDirectory=voicelayer</code>
+  (<code>0700</code>), and optional-prefix <code>ReadWritePaths</code> so fresh installations start
+  cleanly.
+</p>
 <pre><code>systemctl --user daemon-reload
 systemctl --user enable --now voicelayerd.service
+systemctl --user status voicelayerd.service
 vl doctor</code></pre>
-<p>Optional environment overrides live in <code>~/.config/voicelayer/voicelayerd.env</code>
-   (see <code>systemd/voicelayerd.env.example</code>).</p>
+<p>
+  Optional environment overrides live in <code>~/.config/voicelayer/voicelayerd.env</code> (mode
+  <code>0600</code>; copy from <code>systemd/voicelayerd.env.example</code>). To run
+  <code>whisper-server</code> as an independent systemd unit instead of setting
+  <code>asr.whisper_server.auto_start = true</code>, enable the companion unit:
+</p>
+<pre><code>systemctl --user enable --now voicelayer-whisper-server.service</code></pre>
 
 <h2>macOS (Apple Silicon LaunchAgent)</h2>
+<p>
+  <code>launchd/com.memenow.voicelayerd.plist</code> is a template whose <code>__PREFIX__</code> and
+  <code>__HOME__</code> placeholders are expanded by <code>scripts/install.sh</code> so logs write
+  to owner-only <code>~/Library/Logs/VoiceLayer/</code> instead of <code>/tmp</code>. Manual setup:
+</p>
 <pre><code>mkdir -p ~/Library/LaunchAgents ~/Library/Logs/VoiceLayer
 chmod 0700 ~/Library/Logs/VoiceLayer
 sed -e "s|__PREFIX__|${HOME}/.local/bin|g" -e "s|__HOME__|${HOME}|g" \
@@ -41,6 +66,13 @@ sed -e "s|__PREFIX__|${HOME}/.local/bin|g" -e "s|__HOME__|${HOME}|g" \
   &gt; ~/Library/LaunchAgents/com.memenow.voicelayerd.plist
 launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.memenow.voicelayerd.plist
 vl doctor</code></pre>
+<p>To stop and unload the LaunchAgent:</p>
+<pre><code>launchctl bootout "gui/$(id -u)/com.memenow.voicelayerd"</code></pre>
 </main>
+
+<footer class="vl-footer">
+  <a href="desktop.html">&larr; Desktop App &amp; Hotkeys</a>
+  <a href="development.html">Next: Development &amp; Verification &rarr;</a>
+</footer>
 </body>
 </html>

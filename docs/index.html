@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>VoiceLayer Documentation</title>
+<title>VoiceLayer v0.3 Documentation</title>
 <meta name="description" content="Pure-Rust local-first voice composition layer for Ubuntu GNOME Wayland and macOS Apple Silicon: live streaming dictation, structured composition, selection Quick Action, and OS host injection." />
 <link rel="stylesheet" href="assets/style.css" />
 </head>
@@ -11,14 +11,14 @@
 <a class="vl-skip-link" href="#main">Skip to main content</a>
 <header class="vl-header">
   <a class="vl-brand" href="index.html">VoiceLayer Docs</a>
-  <nav>
+  <nav aria-label="Primary">
     <a href="index.html" aria-current="page">Home</a>
     <a href="architecture/overview.html">Architecture</a>
-    <a href="guides/development.html">Development</a>
-    <a href="guides/services.html">Services</a>
-    <a href="guides/asr-providers.html">ASR providers</a>
-    <a href="guides/llm-provider.html">LLM provider</a>
+    <a href="guides/asr-providers.html">ASR &amp; Models</a>
+    <a href="guides/llm-provider.html">LLM Workflows</a>
     <a href="guides/desktop.html">Desktop</a>
+    <a href="guides/services.html">Services</a>
+    <a href="guides/development.html">Development</a>
   </nav>
 </header>
 
@@ -26,72 +26,86 @@
 <h1>VoiceLayer v0.3 Documentation</h1>
 <p>
   <strong>VoiceLayer</strong> is a local-first, 100% pure-Rust voice composition layer for
-  Ubuntu GNOME Wayland and macOS Apple Silicon desktops. It pairs a single native daemon
-  (<code>voicelayerd</code>) with a Tauri v2 desktop suite (<code>vl-desktop</code>) and a
+  Ubuntu GNOME Wayland and macOS Apple Silicon desktops. It pairs a single local daemon
+  (<code>voicelayerd</code>) with a Tauri v2 desktop application (<code>vl-desktop</code>) and a
   Ratatui terminal studio (<code>vl</code>).
 </p>
 
 <div class="vl-callout">
-  <strong>Scope.</strong> VoiceLayer targets editors, browsers, IDEs, and terminal
-  multiplexers (<code>tmux</code>, WezTerm, Kitty) with real-time VAD dictation, focused
-  selection rewrites, searchable local history, personal vocabulary, and safe host text
-  injection. Local execution is the default; cloud OpenAI-compatible endpoints are strictly
-  optional.
+  <strong>Local-first design.</strong> VoiceLayer runs completely offline by default over an
+  owner-only Unix domain socket (<code>0700</code> directory / <code>0600</code> socket) and
+  owner-only SQLite WAL storage (<code>0600</code>). Cloud OpenAI-compatible endpoints are
+  strictly optional enhancements.
 </div>
 
-<h2>Core Architecture &amp; Guides</h2>
-<section>
-  <h3>Architecture</h3>
-  <div class="vl-card-grid">
-    <article class="vl-card">
-      <h3><a href="architecture/overview.html">Architecture Overview</a></h3>
-      <p>Pure-Rust workspace topology, crate boundaries, SQLite WAL + FTS5 storage, unified
-         <code>config.toml</code>, and code-first OpenAPI 3.1 generation via <code>utoipa</code>.</p>
-    </article>
-    <article class="vl-card">
-      <h3><a href="architecture/inference-pipeline.html">Audio &amp; Inference Pipeline</a></h3>
-      <p>Zero-allocation <code>cpal</code> capture, lock-free <code>ringbuf</code>,
-         <code>rubato</code> Sinc resampling, 32 ms streaming VAD, pluggable ASR/LLM traits,
-         and SHA-256 checksum-tracked model management (with pinned-digest enforcement).</p>
-    </article>
-    <article class="vl-card">
-      <h3><a href="architecture/host-injection.html">Host Injection &amp; Portals</a></h3>
-      <p>Ubuntu Wayland AT-SPI2 semantic editing, XDG RemoteDesktop &amp; GlobalShortcuts portals,
-         macOS <code>AXUIElement</code> / <code>NSPasteboard</code>, and safe terminal injection.</p>
-    </article>
-  </div>
-</section>
+<h2>Architecture References</h2>
+<div class="vl-card-grid">
+  <article class="vl-card">
+    <h3><a href="architecture/overview.html">Architecture Overview</a></h3>
+    <p>9-crate Rust workspace topology, Tauri v2 shell, `/v1` HTTP + SSE route map, SQLite WAL
+       + FTS5 schema, unified <code>config.toml</code> precedence, and code-first OpenAPI 3.1.</p>
+  </article>
+  <article class="vl-card">
+    <h3><a href="architecture/inference-pipeline.html">Audio &amp; Inference Pipeline</a></h3>
+    <p>Zero-allocation <code>cpal</code> capture, lock-free <code>ringbuf</code>,
+       <code>rubato</code> Sinc resampling, 30 Hz 8-band Goertzel spectrum, 32 ms Silero v5 ONNX /
+       Energy VAD, bounded concurrent ASR dispatch, deterministic post-processing, and
+       <code>ModelManager</code>.</p>
+  </article>
+  <article class="vl-card">
+    <h3><a href="architecture/host-injection.html">Host Injection &amp; Portals</a></h3>
+    <p>Ubuntu Wayland AT-SPI2 semantic editing and XDG portals, macOS <code>AXUIElement</code> /
+       <code>NSPasteboard</code> / <code>CGEvent</code> / <code>global-hotkey</code>, and
+       breakout-safe terminal adapters.</p>
+  </article>
+</div>
 
-<section>
-  <h3>Operator &amp; Contributor Guides</h3>
-  <div class="vl-card-grid">
-    <article class="vl-card">
-      <h3><a href="guides/asr-providers.html">ASR Providers &amp; Models</a></h3>
-      <p>Managed <code>whisper-server</code>, native ONNX (Parakeet / SenseVoice / Moonshine),
-         <code>whisper-rs</code>, OpenAI-compatible HTTP endpoints, and <code>vl models</code>.</p>
-    </article>
-    <article class="vl-card">
-      <h3><a href="guides/llm-provider.html">LLM Workflows &amp; Streaming</a></h3>
-      <p>Compose, Rewrite, Translate, and Selection Quick Action over local <code>llama-server</code>,
-         Ollama, vLLM, or optional cloud OpenAI-compatible endpoints with SSE token streaming.</p>
-    </article>
-    <article class="vl-card">
-      <h3><a href="guides/desktop.html">Tauri v2 Desktop App &amp; Hotkeys</a></h3>
-      <p>Multi-window Studio, frameless live-waveform HUD pill, Spotlight Quick Action bar,
-         system tray, and Push-to-Talk global shortcuts.</p>
-    </article>
-    <article class="vl-card">
-      <h3><a href="guides/services.html">User Services (Linux &amp; macOS)</a></h3>
-      <p>Installing binaries with <code>scripts/install.sh</code>, systemd user units, and macOS
-         LaunchAgent setup.</p>
-    </article>
-    <article class="vl-card">
-      <h3><a href="guides/development.html">Development &amp; Verification</a></h3>
-      <p>Building Rust and TypeScript targets, regenerating <code>openapi/voicelayerd.v1.yaml</code>,
-         and running the full verification chain.</p>
-    </article>
-  </div>
-</section>
+<h2>Operator &amp; Contributor Guides</h2>
+<div class="vl-card-grid">
+  <article class="vl-card">
+    <h3><a href="guides/asr-providers.html">ASR Providers &amp; Local Models</a></h3>
+    <p>Managed <code>whisper-server</code>, feature-gated <code>whisper_native</code>
+       (<code>whisper-rs</code>), OpenAI-compatible HTTP ASR, curated model catalog, and
+       <code>vl models</code>.</p>
+  </article>
+  <article class="vl-card">
+    <h3><a href="guides/llm-provider.html">LLM Workflows &amp; Streaming</a></h3>
+    <p>Compose (8 archetypes), Rewrite (7 styles), Translate, Selection Quick Action, SQLite
+       prompt presets, loopback-guarded <code>llama-server</code> autostart, and disconnect-safe SSE.</p>
+  </article>
+  <article class="vl-card">
+    <h3><a href="guides/desktop.html">Tauri v2 Desktop App &amp; Hotkeys</a></h3>
+    <p>7-tab Studio, non-activating Floating HUD pill, pre-focus Quick Action bar, hide-on-close
+       system tray, and Linux/macOS global shortcuts.</p>
+  </article>
+  <article class="vl-card">
+    <h3><a href="guides/services.html">User Services (Linux &amp; macOS)</a></h3>
+    <p>Automated installation with <code>scripts/install.sh</code>, hardened systemd user units,
+       environment overrides, and macOS LaunchAgent bootstrap.</p>
+  </article>
+  <article class="vl-card">
+    <h3><a href="guides/development.html">Development &amp; Verification</a></h3>
+    <p><code>memenow/voice-layer</code> fork flow, Rust 1.100+ and pnpm 12+ setup, full
+       verification chain, OpenAPI regeneration, and feature flags.</p>
+  </article>
+</div>
+
+<h2>Quick Start</h2>
+<pre><code>pnpm --dir apps/desktop install --frozen-lockfile
+pnpm --dir apps/desktop build
+cargo run -p voicelayerd &amp;
+cargo run -p voicelayer-cli -- doctor
+cargo run -p voicelayer-cli -- dictate ptt</code></pre>
+<p>
+  For release installation into <code>~/.local/bin</code> with platform service units, run
+  <code>./scripts/install.sh</code>. See the <a href="guides/services.html">Services guide</a> for
+  platform permissions and startup commands.
+</p>
 </main>
+
+<footer class="vl-footer">
+  <span>VoiceLayer v0.3 — Apache-2.0</span>
+  <span>Canonical schema: <code>openapi/voicelayerd.v1.yaml</code></span>
+</footer>
 </body>
 </html>

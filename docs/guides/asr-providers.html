@@ -10,41 +10,105 @@
 <a class="vl-skip-link" href="#main">Skip to main content</a>
 <header class="vl-header">
   <a class="vl-brand" href="../index.html">VoiceLayer Docs</a>
-  <nav>
+  <nav aria-label="Primary">
     <a href="../index.html">Home</a>
-    <a href="asr-providers.html" aria-current="page">ASR providers</a>
-    <a href="llm-provider.html">LLM provider</a>
+    <a href="../architecture/overview.html">Architecture</a>
+    <a href="asr-providers.html" aria-current="page">ASR &amp; Models</a>
+    <a href="llm-provider.html">LLM Workflows</a>
     <a href="desktop.html">Desktop</a>
+    <a href="services.html">Services</a>
     <a href="development.html">Development</a>
   </nav>
 </header>
 <main id="main">
 <h1>ASR Providers &amp; Local Models</h1>
 <p>
-  VoiceLayer supports multiple pluggable pure-Rust ASR backends registered in
-  <code>voicelayer-inference</code>. All local weights are managed via <code>vl models</code> or
-  the Studio <strong>Models</strong> view with streaming download progress and SHA-256 verification.
+  VoiceLayer registers pluggable pure-Rust ASR backends in <code>voicelayer-inference</code>.
+  Local weights are managed through <code>vl models</code> or the Studio <strong>Models</strong>
+  tab with streaming progress updates, per-model download locks, atomic <code>.part</code> cleanup,
+  and SHA-256 checksum recording (enforcing pinned digests whenever a model entry specifies one).
 </p>
 
-<h2>Built-in Providers</h2>
-<ul>
-  <li><code>whisper_server</code> (Default): Talks to a persistent local <code>whisper.cpp</code>
-      <code>whisper-server</code> over localhost HTTP (with optional daemon-managed autostart and
-      crash isolation).</li>
-  <li><code>onnx_parakeet</code> / <code>onnx_sensevoice</code> / <code>onnx_moonshine</code>:
-      Feature-gated (<code>--features native-onnx</code>) local ONNX Runtime engines via
-      <code>ort</code> / <code>transcribe-rs</code> for fast CPU/GPU multilingual transcription.</li>
-  <li><code>whisper_native</code>: Feature-gated (<code>--features native-whisper</code>)
-      in-process <code>whisper-rs</code> execution.</li>
-  <li><code>openai_http</code>: Connects to any local or cloud OpenAI-compatible
-      <code>/v1/audio/transcriptions</code> endpoint.</li>
-</ul>
+<h2>Shipped ASR Providers</h2>
+<table>
+  <thead><tr><th>Provider ID</th><th>Runtime</th><th>Status &amp; Notes</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><code>whisper_server</code> (Default)</td>
+      <td>Managed or external <code>whisper.cpp</code> HTTP server</td>
+      <td><strong>Ready.</strong> Crash-isolated local HTTP server on <code>127.0.0.1:8188</code>.
+          Supports optional daemon-managed autostart (<code>asr.whisper_server.auto_start = true</code>),
+          serialized startup with fail-fast exit checks, and hot-reload restart on settings change.</td>
+    </tr>
+    <tr>
+      <td><code>whisper_native</code></td>
+      <td>In-process <code>whisper-rs</code></td>
+      <td><strong>Feature-gated</strong> (<code>--features native-whisper</code>). Loads GGML models
+          directly in-process and caches <code>Arc&lt;WhisperContext&gt;</code> across calls for
+          low-latency dictation.</td>
+    </tr>
+    <tr>
+      <td><code>openai_http</code></td>
+      <td>OpenAI-compatible <code>/v1/audio/transcriptions</code></td>
+      <td><strong>Ready (optional).</strong> Connects to any local (Speaches, faster-whisper-server,
+          vLLM) or cloud OpenAI-compatible transcription endpoint when <code>endpoint</code> is set.</td>
+    </tr>
+    <tr>
+      <td><code>onnx_parakeet</code>, <code>onnx_sensevoice</code>, <code>onnx_moonshine</code></td>
+      <td>Reserved native ONNX ASR slots</td>
+      <td><strong>Placeholder (reports <code>unavailable</code>).</strong> Kept as catalog entries
+          for future pure-Rust ONNX tokenizer/decoder implementations; Silero ONNX VAD
+          (<code>--features native-onnx</code> / <code>vad-onnx</code>) is fully implemented in
+          <code>voicelayer-audio</code>.</td>
+    </tr>
+  </tbody>
+</table>
 
-<h2>Model CLI</h2>
+<h2>Curated Model Catalog</h2>
+<table>
+  <thead><tr><th>Model ID</th><th>Kind</th><th>Engine</th><th>Approx. Size</th><th>License</th></tr></thead>
+  <tbody>
+    <tr><td><code>whisper-large-v3-turbo-q5_0</code></td><td>ASR</td><td><code>whisper_server</code></td><td>574 MB</td><td>MIT</td></tr>
+    <tr><td><code>whisper-base-q5_1</code></td><td>ASR</td><td><code>whisper_server</code></td><td>60 MB</td><td>MIT</td></tr>
+    <tr><td><code>silero-vad-v5</code></td><td>VAD</td><td><code>silero_onnx</code></td><td>2.3 MB</td><td>MIT</td></tr>
+    <tr><td><code>gemma-4-e4b-q4_k_m</code></td><td>LLM</td><td><code>openai_http</code></td><td>2.85 GB</td><td>Apache-2.0</td></tr>
+    <tr><td><code>parakeet-tdt-0.6b-v3-int8</code></td><td>ASR</td><td><code>onnx_parakeet</code> (reserved)</td><td>670 MB</td><td>CC-BY-4.0</td></tr>
+    <tr><td><code>sensevoice-small-int8</code></td><td>ASR</td><td><code>onnx_sensevoice</code> (reserved)</td><td>238 MB</td><td>MIT</td></tr>
+    <tr><td><code>moonshine-base-onnx</code></td><td>ASR</td><td><code>onnx_moonshine</code> (reserved)</td><td>165 MB</td><td>MIT</td></tr>
+  </tbody>
+</table>
+
+<h2>Managing Models via CLI</h2>
 <pre><code>vl models list
 vl models pull whisper-large-v3-turbo-q5_0
 vl models use whisper-large-v3-turbo-q5_0
 vl models rm whisper-large-v3-turbo-q5_0</code></pre>
+<p>
+  Activating a model updates <code>config.toml</code> atomically (<code>0600</code>), reloads the
+  active inference engines in <code>voicelayerd</code>, and broadcasts
+  <code>DaemonEvent::ConfigUpdated</code> to connected Studio/TUI clients.
+</p>
+
+<h2>Configuration Example (<code>config.toml</code>)</h2>
+<pre><code>[asr]
+default_provider = "whisper_server"
+default_model = "whisper-large-v3-turbo-q5_0"
+# language = "en" # omit for multilingual auto-detection
+
+[asr.segmentation]
+mode = "vad_stream" # "vad_stream" | "one_shot" | "fixed"
+
+[asr.whisper_server]
+host = "127.0.0.1"
+port = 8188
+auto_start = true
+server_bin = "/usr/local/bin/whisper-server"
+model_path = "~/.local/share/voicelayer/models/ggml-large-v3-turbo-q5_0.bin"</code></pre>
 </main>
+
+<footer class="vl-footer">
+  <a href="../architecture/host-injection.html">&larr; Host Injection</a>
+  <a href="llm-provider.html">Next: LLM Workflows &rarr;</a>
+</footer>
 </body>
 </html>

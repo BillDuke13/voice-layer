@@ -1,6 +1,6 @@
 [Unit]
 Description=VoiceLayer Local Voice Composition Daemon
-Documentation=https://github.com/BillDuke13/voice-layer
+Documentation=https://github.com/memenow/voice-layer
 After=graphical-session.target pipewire.service pulseaudio.service
 Wants=graphical-session.target
 

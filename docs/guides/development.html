@@ -10,38 +10,94 @@
 <a class="vl-skip-link" href="#main">Skip to main content</a>
 <header class="vl-header">
   <a class="vl-brand" href="../index.html">VoiceLayer Docs</a>
-  <nav>
+  <nav aria-label="Primary">
     <a href="../index.html">Home</a>
     <a href="../architecture/overview.html">Architecture</a>
-    <a href="development.html" aria-current="page">Development</a>
+    <a href="asr-providers.html">ASR &amp; Models</a>
+    <a href="llm-provider.html">LLM Workflows</a>
+    <a href="desktop.html">Desktop</a>
     <a href="services.html">Services</a>
+    <a href="development.html" aria-current="page">Development</a>
   </nav>
 </header>
 <main id="main">
 <h1>Development &amp; Verification</h1>
 
+<h2>Toolchain Prerequisites</h2>
+<ul>
+  <li><strong>Rust:</strong> <code>1.100+</code> (Rust 2024 edition) with <code>rustfmt</code> and
+      <code>clippy</code>.</li>
+  <li><strong>Node.js &amp; pnpm:</strong> Node.js <code>22+</code> and pnpm <code>12+</code> for
+      <code>apps/desktop</code>.</li>
+  <li><strong>ShellCheck:</strong> Required to lint <code>scripts/*.sh</code>.</li>
+  <li><strong>Ubuntu 24.04 system packages:</strong> <code>pkg-config</code>,
+      <code>libasound2-dev</code>, <code>libdbus-1-dev</code>,
+      <code>libwebkit2gtk-4.1-dev</code>, <code>libgtk-3-dev</code>,
+      <code>libayatana-appindicator3-dev</code>, <code>librsvg2-dev</code>,
+      <code>libssl-dev</code>.</li>
+</ul>
+
 <h2>Authoritative Verification Chain</h2>
-<pre><code>cargo fmt --all -- --check \
-  &amp;&amp; cargo clippy --workspace --all-targets -- -D warnings \
-  &amp;&amp; cargo test --workspace \
-  &amp;&amp; cargo run -p voicelayerd -- --export-openapi /tmp/voicelayerd.v1.yaml \
-  &amp;&amp; diff -u openapi/voicelayerd.v1.yaml /tmp/voicelayerd.v1.yaml \
+<p>Build <code>apps/desktop/dist</code> first so Tauri's compile-time asset embedding succeeds, then run:</p>
+<pre><code>pnpm --dir apps/desktop install --frozen-lockfile \
   &amp;&amp; pnpm --dir apps/desktop typecheck \
   &amp;&amp; pnpm --dir apps/desktop test \
   &amp;&amp; pnpm --dir apps/desktop build \
+  &amp;&amp; cargo fmt --all -- --check \
+  &amp;&amp; cargo clippy --workspace --all-targets -- -D warnings \
+  &amp;&amp; cargo check -p voicelayer-audio --all-features --tests \
+  &amp;&amp; cargo check -p voicelayer-inference --features native-onnx \
+  &amp;&amp; cargo test --workspace \
+  &amp;&amp; cargo run -p voicelayerd -- --export-openapi /tmp/voicelayerd.v1.yaml \
+  &amp;&amp; diff -u openapi/voicelayerd.v1.yaml /tmp/voicelayerd.v1.yaml \
   &amp;&amp; shellcheck scripts/*.sh</code></pre>
 
-<h2>Regenerating OpenAPI 3.1 Schema</h2>
-<p>Whenever a route or domain schema changes, regenerate the committed specification:</p>
+<h2>Regenerating the OpenAPI 3.1 Schema</h2>
+<p>Whenever a <code>/v1</code> route or domain schema changes, regenerate the committed YAML file:</p>
 <pre><code>cargo run -p voicelayerd -- --export-openapi openapi/voicelayerd.v1.yaml</code></pre>
 
-<h2>Optional Native Inference Features</h2>
+<h2>Automated Documentation &amp; Config Guards</h2>
+<p>
+  <code>crates/voicelayerd/tests/doc_guards.rs</code> runs inside <code>cargo test --workspace</code>
+  and verifies:
+</p>
 <ul>
-  <li><code>cargo build -p voicelayerd --features native-onnx</code> enables in-process Silero ONNX VAD
-      and ONNX ASR engines (<code>Parakeet</code>, <code>SenseVoice</code>, <code>Moonshine</code>).</li>
-  <li><code>cargo build -p voicelayerd --features native-whisper</code> enables in-process
-      <code>whisper-rs</code> execution.</li>
+  <li>Zero broken relative links across every HTML page under <code>docs/</code>.</li>
+  <li><code>config/config.toml.example</code> parses cleanly under
+      <code>#[serde(deny_unknown_fields)]</code> and passes <code>VoiceLayerConfig::validate()</code>.</li>
+  <li>No stale pre-v0.3 legacy references across <code>README.md</code>,
+      <code>apps/desktop/README.md</code>, <code>SECURITY.md</code>, <code>CLAUDE.md</code>,
+      <code>docs/**/*.html</code>, <code>openapi/voicelayerd.v1.yaml</code>,
+      <code>config/config.toml.example</code>, <code>systemd/*</code>, and
+      <code>.github/</code> templates.</li>
+  <li><code>AGENTS.md</code> remains a symlink to <code>CLAUDE.md</code>.</li>
 </ul>
+
+<h2>Optional Native Feature Flags</h2>
+<ul>
+  <li><code>--features native-onnx</code> (or <code>-p voicelayer-audio --features vad-onnx</code>):
+      enables in-process Silero v5 ONNX VAD powered by <code>ort 2.0.0-rc.15</code>. (Native ONNX
+      ASR slots remain placeholders until pure-Rust decoders are added.)</li>
+  <li><code>--features native-whisper</code>: enables in-process <code>whisper-rs</code> execution
+      registered under provider ID <code>whisper_native</code>.</li>
+</ul>
+
+<h2>Contributor Fork Workflow (<code>memenow/voice-layer</code>)</h2>
+<ol>
+  <li>Clone your personal fork (<code>origin</code>) and add <code>upstream</code> pointing to
+      <code>https://github.com/memenow/voice-layer.git</code>.</li>
+  <li>Branch from <code>upstream/main</code> using lowercase kebab-case
+      (<code>&lt;type&gt;/&lt;summary&gt;</code>) and write Conventional Commits 1.0 subjects.</li>
+  <li>Run the full verification chain locally, push your branch to <code>origin</code>, and open a
+      pull request into <code>memenow/voice-layer</code> <code>main</code> (squash merge only).</li>
+  <li>Pin every GitHub Action in <code>.github/workflows/</code> to a full commit SHA from GitHub
+      or a verified creator.</li>
+</ol>
 </main>
+
+<footer class="vl-footer">
+  <a href="services.html">&larr; User Services</a>
+  <a href="../index.html">Back to Documentation Hub &uarr;</a>
+</footer>
 </body>
 </html>

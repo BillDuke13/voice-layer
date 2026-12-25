@@ -25,30 +25,30 @@ It is not a traditional input method editor. The product supports:
 ## Architecture Defaults
 
 - **100% Pure Rust backend** (`crates/`):
-  - `voicelayer-core`: shared domain schemas (`utoipa::ToSchema`), unified `config.toml`, and async UDS HTTP/1.1 + SSE `DaemonClient`.
-  - `voicelayer-audio`: zero-allocation `cpal` capture, lock-free `ringbuf`, `rubato` Sinc resampling, 8-band Goertzel telemetry, 32 ms frame-level Silero/Energy VAD, and `symphonia`/`hound` audio decoding.
-  - `voicelayer-inference`: pure-Rust `AsrEngine` & `LlmEngine` traits, managed `whisper-server` + OpenAI-compatible HTTP/SSE clients, feature-gated native ONNX/Whisper engines, deterministic post-processing, and SHA-256 checksum-tracked `ModelManager` (enforcing pinned digests when provided).
-  - `voicelayer-host`: Ubuntu GNOME Wayland (AT-SPI2, XDG RemoteDesktop/GlobalShortcuts portals, `wtype`/`ydotool` fallback), macOS (`AXUIElement`, multi-type `NSPasteboard` transient+restore, `CGEvent`), and terminal adapters (`tmux`, `WezTerm`, `Kitty`, bracketed paste).
-  - `voicelayer-storage`: owner-only (`0600`) SQLite WAL + FTS5 persistence for history, vocabulary, snippets, presets, and installed models.
+  - `voicelayer-core`: shared domain schemas (`utoipa::ToSchema`), unified `config.toml` + `VOICELAYER_*` overrides + atomic `0600` persistence, and UTF-8-safe bounded SSE async UDS `DaemonClient`.
+  - `voicelayer-audio`: zero-allocation `cpal` capture, lock-free `ringbuf`, `rubato` Sinc resampling, 8-band Goertzel telemetry, 32 ms frame-level Silero v5 ONNX (`vad-onnx`, cached process-global `ort` environment) / Energy VAD, and `symphonia`/`hound` audio decoding.
+  - `voicelayer-inference`: pure-Rust `AsrEngine` & `LlmEngine` traits, managed `whisper-server` + OpenAI-compatible HTTP/SSE clients (loopback-guarded `llama-server` autostart), feature-gated native `whisper-rs` (`whisper_native`, cached `WhisperContext`), deterministic post-processing, and SHA-256 checksum-tracked `ModelManager` (enforcing pinned digests when provided).
+  - `voicelayer-host`: Ubuntu GNOME Wayland (AT-SPI2, XDG RemoteDesktop/GlobalShortcuts portals, `wtype`/`ydotool` fallback), macOS (`AXUIElement`, `NSWorkspace`, `CGPreflightListenEventAccess`, multi-type `NSPasteboard` transient+restore, `CGEvent`, main-thread `global-hotkey`), and terminal adapters (`tmux`, `WezTerm`, `Kitty`, breakout-safe bracketed paste).
+  - `voicelayer-storage`: owner-only (`0700`/`0600`) SQLite WAL + FTS5 persistence for history, vocabulary, snippets, presets, and installed models.
   - `voicelayerd`: local `/v1` Axum HTTP + SSE daemon over an owner-only (`0700`/`0600`) Unix domain socket with `--export-openapi`.
   - `voicelayer-cli`: `vl` CLI and interactive `ratatui` live dictation studio.
-- **Tauri v2 Desktop App** (`apps/desktop`): Rust host (`apps/desktop/src-tauri`) with system tray, global shortcuts, SSE bridge, and React 19 + TypeScript + Vite 6 + Tailwind CSS v4 frontend rendering Studio, floating HUD, and Quick Action surfaces.
+- **Tauri v2 Desktop App** (`apps/desktop`): Rust host (`apps/desktop/src-tauri`) with system tray, hide-on-close across all three surfaces, main-thread global shortcuts, pre-focus Quick Action selection capture, SSE bridge, and React 19 + TypeScript + Vite 6 + Tailwind CSS v4 frontend rendering Studio, floating HUD, and Quick Action surfaces.
 - The canonical OpenAPI 3.1 schema lives at `openapi/voicelayerd.v1.yaml` and is verified in CI against `voicelayerd --export-openapi`.
 
 ## Host Strategy
 
 - Ubuntu GNOME Wayland is the primary desktop target; macOS Apple Silicon is supported.
-- Global shortcuts prefer the XDG Global Shortcuts portal (`Activated` + `Deactivated` for Push-to-Talk) on Linux and `global-hotkey` / Carbon hotkeys on macOS.
+- Global shortcuts prefer the XDG Global Shortcuts portal (`Activated` + `Deactivated` for Push-to-Talk) on Linux and main-thread `global-hotkey` / Carbon hotkeys on macOS.
 - GUI text injection prefers semantic accessibility (`AT-SPI2 EditableText` / macOS `AXUIElement`), then clipboard paste with restoration.
 - Terminal injection prefers bracketed paste (`tmux`, `WezTerm`, `Kitty`, or ANSI bracketed sequences) and **never auto-submits by default** (`auto_submit = false`).
 - Keyboard simulation tools (`wtype`, `ydotool`) remain fallbacks, with safe clipboard-only degradation.
 
 ## Workflow
 
-- Keep README, OpenAPI (`openapi/voicelayerd.v1.yaml`), and HTML documentation aligned with shipped behavior.
-- Standalone docs under `docs/` are maintained directly as HTML. Guard tests verify internal links and prevent stale references across `docs/**/*.html` (excluding `docs/assets/`), `README.md`, `CLAUDE.md`, `openapi/voicelayerd.v1.yaml`, and `systemd/voicelayerd.env.example`.
+- Keep `README.md`, `apps/desktop/README.md`, `SECURITY.md`, OpenAPI (`openapi/voicelayerd.v1.yaml`), and HTML documentation aligned with shipped behavior.
+- Standalone docs under `docs/` are maintained directly as HTML. Guard tests verify internal links, parse-validate `config/config.toml.example`, and prevent stale references across `docs/**/*.html` (excluding `docs/assets/`), `README.md`, `apps/desktop/README.md`, `SECURITY.md`, `CLAUDE.md`, `openapi/voicelayerd.v1.yaml`, `systemd/*`, and `.github/` templates.
 - Before closing a task, run the authoritative verification chain below.
-- Use GitHub flow: feature branch per change, open PRs with `gh pr create`, and follow conventional commits.
+- Use the `memenow/voice-layer` fork workflow: `origin` = personal fork, `upstream` = `memenow/voice-layer`, branch from `upstream/main`, open squash-merge PRs against `upstream` `main` using Conventional Commits 1.0, and pin GitHub Actions to full commit SHAs.
 
 ## Commands
 
@@ -57,6 +57,8 @@ It is not a traditional input method editor. The product supports:
   ```bash
   cargo fmt --all -- --check \
     && cargo clippy --workspace --all-targets -- -D warnings \
+    && cargo check -p voicelayer-audio --all-features --tests \
+    && cargo check -p voicelayer-inference --features native-onnx \
     && cargo test --workspace \
     && cargo run -p voicelayerd -- --export-openapi /tmp/voicelayerd.v1.yaml \
     && diff -u openapi/voicelayerd.v1.yaml /tmp/voicelayerd.v1.yaml \

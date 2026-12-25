@@ -10,42 +10,83 @@
 <a class="vl-skip-link" href="#main">Skip to main content</a>
 <header class="vl-header">
   <a class="vl-brand" href="../index.html">VoiceLayer Docs</a>
-  <nav>
+  <nav aria-label="Primary">
     <a href="../index.html">Home</a>
-    <a href="asr-providers.html">ASR providers</a>
-    <a href="llm-provider.html">LLM provider</a>
+    <a href="../architecture/overview.html">Architecture</a>
+    <a href="asr-providers.html">ASR &amp; Models</a>
+    <a href="llm-provider.html">LLM Workflows</a>
     <a href="desktop.html" aria-current="page">Desktop</a>
     <a href="services.html">Services</a>
+    <a href="development.html">Development</a>
   </nav>
 </header>
 <main id="main">
-<h1>Tauri v2 Desktop App &amp; Hotkeys</h1>
+<h1>Tauri v2 Desktop App &amp; Global Shortcuts</h1>
 <p>
-  <code>vl-desktop</code> (built with Tauri v2, React 19, TypeScript, and Tailwind CSS v4 under
-  <code>apps/desktop</code>) provides three focused desktop surfaces connected to
-  <code>voicelayerd</code> over the local Unix domain socket and SSE stream:
+  <code>vl-desktop</code> (built with Tauri v2, React 19, TypeScript, Vite 6, and Tailwind CSS v4
+  under <code>apps/desktop</code>) renders three focused surfaces backed by <code>voicelayerd</code>
+  over the owner-only Unix domain socket and SSE stream:
 </p>
+
+<h2>Desktop Surfaces</h2>
 <ul>
-  <li><strong>Studio (<code>main</code>):</strong> Dictation workbench with 8-band real-time audio
-      spectrum, Workflows, Model Manager, Personal Dictionary &amp; Snippets, FTS5 History search,
-      System Doctor, and hot-reloading <code>config.toml</code> Settings.</li>
-  <li><strong>Floating HUD (<code>hud</code>):</strong> Frameless, non-activating pill capsule
-      showing live VAD voice state, 8-band waveform bars, partial transcript, and Stop/Cancel
-      controls without stealing editor focus.</li>
+  <li><strong>VoiceLayer Studio (<code>main</code>):</strong> Seven-tab control center:
+      <em>Dictation</em> (live 8-band waveform, segmentation selector, injection target),
+      <em>Workflows</em> (Compose with archetype selector, Rewrite, Translate, clickable preset
+      chips), <em>Models</em> (download progress, activate, remove), <em>Dictionary</em> (personal
+      vocabulary and spoken snippets), <em>History</em> (FTS5 full-text search and re-injection),
+      <em>Doctor</em> (live portal, accessibility, audio, and provider probe), and
+      <em>Settings</em> (validated hot-reloadable <code>config.toml</code> editor).</li>
+  <li><strong>Floating HUD (<code>hud</code>):</strong> Frameless, transparent, always-on-top,
+      non-activating capsule showing real-time VAD voice state, 8-band waveform bars, partial
+      transcript, and Stop/Cancel controls without stealing editor focus.</li>
   <li><strong>Selection Quick Action (<code>quick-action</code>):</strong> Spotlight command bar
-      that reads the focused app's selection, transforms it with a voice or preset instruction,
-      and replaces it in place on <kbd>Enter</kbd>.</li>
+      whose host flow (<code>open_quick_action_flow</code>) captures the external focused
+      application's selected text <em>before</em> focusing Quick Action, streams/previews the
+      rewrite, and hides Quick Action <em>before</em> injecting the replacement back into the
+      underlying editor.</li>
 </ul>
 
-<h2>Global Shortcuts &amp; Tray</h2>
-<p>
-  On Linux Wayland, <code>vl-desktop</code> binds shortcuts through the XDG
-  <code>GlobalShortcuts</code> portal, handling both <code>Activated</code> and
-  <code>Deactivated</code> signals for native Hold-to-Talk (<code>Alt+Space</code>), Toggle
-  Dictation (<code>F9</code>), Selection Quick Action (<code>Super+Shift+V</code>), and Paste Last
-  Transcript (<code>Super+Shift+L</code>). All shortcuts are customizable in <code>config.toml</code>
-  or the Studio Settings view.
-</p>
+<h2>Daemon Lifecycle, System Tray &amp; Window Behavior</h2>
+<ul>
+  <li><strong>Live-Socket Auto-Start:</strong> On launch, <code>vl-desktop</code> probes the daemon
+      Unix socket via <code>UnixStream::connect</code> (avoiding false positives from stale socket
+      files after a crash) and automatically spawns a sibling <code>voicelayerd</code> if no daemon
+      is listening.</li>
+  <li><strong>System Tray &amp; Hide-on-Close:</strong> Closing any of the three managed windows
+      (<code>main</code>, <code>hud</code>, or <code>quick-action</code>) intercepts
+      <code>CloseRequested</code> and hides the window cleanly instead of destroying the webview.
+      Use the tray menu to toggle dictation, paste the latest transcript, open Quick Action, reopen
+      Studio, or quit VoiceLayer.</li>
+  <li><strong>SSE State Sync:</strong> A background bridge forwards <code>/v1/events/stream</code>
+      envelopes to webviews on <code>vl://event</code>, keeps <code>active_session</code> in sync,
+      and auto-hides the HUD when dictation finishes, cancels, or fails.</li>
+</ul>
+
+<h2>Global Shortcuts</h2>
+<table>
+  <thead><tr><th>Action</th><th>Default Shortcut</th><th>Config Key</th></tr></thead>
+  <tbody>
+    <tr><td>Toggle Dictation</td><td><code>F9</code></td><td><code>hotkeys.toggle_dictation</code></td></tr>
+    <tr><td>Hold Push-to-Talk</td><td><code>Alt+Space</code></td><td><code>hotkeys.push_to_talk</code></td></tr>
+    <tr><td>Selection Quick Action</td><td><code>Super+Shift+V</code></td><td><code>hotkeys.quick_action</code></td></tr>
+    <tr><td>Paste Last Transcript</td><td><code>Super+Shift+L</code></td><td><code>hotkeys.paste_last</code></td></tr>
+  </tbody>
+</table>
+<ul>
+  <li><strong>Ubuntu GNOME Wayland:</strong> Uses the XDG <code>GlobalShortcuts</code> portal
+      (<code>Activated</code> and <code>Deactivated</code> signals for native Push-to-Talk).</li>
+  <li><strong>macOS Apple Silicon:</strong> Registers shortcuts synchronously on the main thread
+      via <code>global-hotkey</code> inside Tauri <code>.setup(...)</code> and keeps them active via
+      <code>GlobalHotkeyGuard</code>. Grant <strong>Accessibility</strong>, <strong>Input
+      Monitoring</strong>, and <strong>Microphone</strong> permissions in <em>System Settings &rarr;
+      Privacy &amp; Security</em>.</li>
+</ul>
 </main>
+
+<footer class="vl-footer">
+  <a href="llm-provider.html">&larr; LLM Workflows</a>
+  <a href="services.html">Next: User Services &rarr;</a>
+</footer>
 </body>
 </html>
