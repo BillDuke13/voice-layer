@@ -2,12 +2,14 @@
 # Copy to ~/.config/voicelayer/config.toml (Linux)
 # or ~/Library/Application Support/com.memenow.voicelayer/config.toml (macOS)
 #
+# Use explicit absolute paths for filesystem keys (`~` is not shell-expanded;
+# `vl models use <id>` writes resolved absolute paths automatically).
 # Environment overrides (`VOICELAYER_*`) take precedence over values here.
 
 [daemon]
 # socket_path = "/run/user/1000/voicelayer/daemon.sock"
-# data_dir = "~/.local/share/voicelayer"
-# models_dir = "~/.local/share/voicelayer/models"
+# data_dir = "/home/user/.local/share/voicelayer"
+# models_dir = "/home/user/.local/share/voicelayer/models"
 log_level = "info"
 
 [audio]
@@ -19,7 +21,7 @@ level_fps = 30
 [vad]
 # "auto" | "silero_onnx" | "energy" | "disabled"
 engine = "auto"
-# model_path = "~/.local/share/voicelayer/models/silero_vad_v5.onnx"
+# model_path = "/home/user/.local/share/voicelayer/models/silero_vad_v5.onnx"
 threshold = 0.5
 min_speech_ms = 250
 min_silence_ms = 600
@@ -42,7 +44,7 @@ host = "127.0.0.1"
 port = 8188
 auto_start = false
 # server_bin = "/usr/local/bin/whisper-server"
-# model_path = "~/.local/share/voicelayer/models/ggml-large-v3-turbo-q5_0.bin"
+# model_path = "/home/user/.local/share/voicelayer/models/ggml-large-v3-turbo-q5_0.bin"
 extra_args = []
 timeout_seconds = 120
 
@@ -63,7 +65,7 @@ stream = true
 timeout_seconds = 60
 auto_start = false
 # server_bin = "/usr/local/bin/llama-server"
-# model_path = "~/.local/share/voicelayer/models/gemma-4-e4b-q4_k_m.gguf"
+# model_path = "/home/user/.local/share/voicelayer/models/gemma-4-E4B-it-Q4_K_M.gguf"
 server_args = []
 
 [injection]
@@ -98,4 +100,4 @@ restore_clipboard_on_exit = true
 # tmux_target_pane = "%2"
 # wezterm_target_pane_id = "0"
 # kitty_match = "title:editor"
-# save_dir = "~/.local/share/voicelayer/transcripts"
+# save_dir = "/home/user/.local/share/voicelayer/transcripts"

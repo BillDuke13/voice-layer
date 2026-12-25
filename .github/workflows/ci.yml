@@ -126,7 +126,7 @@ jobs:
       - name: Check optional ONNX feature gates
         if: runner.os == 'Linux'
         run: |
-          cargo check -p voicelayer-audio --features vad-onnx
+          cargo check -p voicelayer-audio --all-features --tests
           cargo check -p voicelayer-inference --features native-onnx
       - name: Run workspace tests
         run: cargo test --workspace

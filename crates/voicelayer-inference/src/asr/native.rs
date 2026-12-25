@@ -1,5 +1,5 @@
 //! Feature-gated in-process native ASR engines:
-//! - `native-onnx`: Parakeet TDT v3 / SenseVoice / Moonshine via `transcribe-rs` / `ort`
+//! - `native-onnx`: Parakeet TDT v3 / SenseVoice / Moonshine descriptor slots (reserved for future `ort` execution)
 //! - `native-whisper`: Whisper GGML in-process via `whisper-rs` (Metal / Vulkan / CUDA)
 
 use std::path::PathBuf;
