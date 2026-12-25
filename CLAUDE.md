@@ -5,44 +5,49 @@ This file provides contributor and agent instructions for this repository.
 
 ## Product Focus
 
-VoiceLayer is a local-first voice composition layer for Ubuntu and macOS (Apple Silicon) desktop workflows; Ubuntu GNOME Wayland is the primary target.
+VoiceLayer is a local-first, 100% pure-Rust voice composition layer for Ubuntu and macOS (Apple Silicon) desktop workflows; Ubuntu GNOME Wayland is the primary target.
 It is not a traditional input method editor. The product supports:
 
-- Low-latency dictation into the focused application.
+- Low-latency live dictation with 32 ms streaming VAD, real-time audio spectrum telemetry, and direct host insertion.
 - Structured composition workflows for longer text such as email, issue descriptions, prompts, and technical notes.
-- Text rewrite and translation workflows.
-- GUI and terminal/TUI targets sharing the same domain model.
+- Text rewrite, translation, and focused-selection Quick Action workflows with live token streaming.
+- GUI (Tauri v2 multi-window Studio + non-activating HUD + Quick Action) and terminal/TUI (`vl` + Ratatui) sharing the same domain model.
 
 ## Engineering Rules
 
 - Research dependencies and prior art before adding new code paths or third-party packages.
 - Prefer readable, direct implementations over unnecessary abstractions.
-- Default to Google-style API design and OpenAPI documentation for public interfaces.
+- Default to Google-style API design and code-first OpenAPI 3.1 documentation via `utoipa` / `utoipa-axum`.
 - Use inclusive language in code, docs, and user-visible text.
 - Keep the core repository Apache-2.0 compatible. Restrictive or copyleft components must stay outside the required runtime path.
-- Keep local execution as the default. Cloud providers are optional enhancements.
+- Keep local execution as the default. Cloud OpenAI-compatible providers are optional enhancements.
 
 ## Architecture Defaults
 
-- Rust owns the daemon, CLI/TUI, desktop UI, process supervision, audio capture, and host adapters.
-- Python (`python/voicelayer_worker`) owns model orchestration and provider-specific worker adapters.
-- Inter-process communication between Rust and Python uses line-delimited JSON-RPC 2.0 over stdio.
-- The daemon exposes a local `/v1` HTTP API over a Unix domain socket, documented in `openapi/voicelayerd.v1.yaml`.
+- **100% Pure Rust backend** (`crates/`):
+  - `voicelayer-core`: shared domain schemas (`utoipa::ToSchema`), unified `config.toml`, and async UDS HTTP/1.1 + SSE `DaemonClient`.
+  - `voicelayer-audio`: zero-allocation `cpal` capture, lock-free `ringbuf`, `rubato` Sinc resampling, 8-band Goertzel telemetry, 32 ms frame-level Silero/Energy VAD, and `symphonia`/`hound` audio decoding.
+  - `voicelayer-inference`: pure-Rust `AsrEngine` & `LlmEngine` traits, managed `whisper-server` + OpenAI-compatible HTTP/SSE clients, feature-gated native ONNX/Whisper engines, deterministic post-processing, and SHA-256 checksum-tracked `ModelManager` (enforcing pinned digests when provided).
+  - `voicelayer-host`: Ubuntu GNOME Wayland (AT-SPI2, XDG RemoteDesktop/GlobalShortcuts portals, `wtype`/`ydotool` fallback), macOS (`AXUIElement`, multi-type `NSPasteboard` transient+restore, `CGEvent`), and terminal adapters (`tmux`, `WezTerm`, `Kitty`, bracketed paste).
+  - `voicelayer-storage`: owner-only (`0600`) SQLite WAL + FTS5 persistence for history, vocabulary, snippets, presets, and installed models.
+  - `voicelayerd`: local `/v1` Axum HTTP + SSE daemon over an owner-only (`0700`/`0600`) Unix domain socket with `--export-openapi`.
+  - `voicelayer-cli`: `vl` CLI and interactive `ratatui` live dictation studio.
+- **Tauri v2 Desktop App** (`apps/desktop`): Rust host (`apps/desktop/src-tauri`) with system tray, global shortcuts, SSE bridge, and React 19 + TypeScript + Vite 6 + Tailwind CSS v4 frontend rendering Studio, floating HUD, and Quick Action surfaces.
+- The canonical OpenAPI 3.1 schema lives at `openapi/voicelayerd.v1.yaml` and is verified in CI against `voicelayerd --export-openapi`.
 
 ## Host Strategy
 
 - Ubuntu GNOME Wayland is the primary desktop target; macOS Apple Silicon is supported.
-- Global shortcuts prefer the XDG Global Shortcuts portal on Linux and Carbon `RegisterEventHotKey` on macOS.
-- GUI text injection prefers AT-SPI editable text operations, then clipboard paste with restoration.
-- Terminal injection prefers bracketed paste and never auto-submits by default.
-- Keyboard simulation tools (`ydotool`, `wtype`) remain fallbacks.
+- Global shortcuts prefer the XDG Global Shortcuts portal (`Activated` + `Deactivated` for Push-to-Talk) on Linux and `global-hotkey` / Carbon hotkeys on macOS.
+- GUI text injection prefers semantic accessibility (`AT-SPI2 EditableText` / macOS `AXUIElement`), then clipboard paste with restoration.
+- Terminal injection prefers bracketed paste (`tmux`, `WezTerm`, `Kitty`, or ANSI bracketed sequences) and **never auto-submits by default** (`auto_submit = false`).
+- Keyboard simulation tools (`wtype`, `ydotool`) remain fallbacks, with safe clipboard-only degradation.
 
 ## Workflow
 
-- Keep README, OpenAPI, and HTML documentation aligned with shipped behavior.
-- Use `uv` for all Python commands and isolated environments; do not depend on the system interpreter.
-- Standalone docs under `docs/` are maintained directly as HTML. Guard tests scan `docs/**/*.html` (excluding `docs/assets/`), `README.md`, `CLAUDE.md`, `openapi/voicelayerd.v1.yaml`, and `systemd/voicelayerd.env.example`.
-- Before closing a task, run the verification chain in the Commands section below.
+- Keep README, OpenAPI (`openapi/voicelayerd.v1.yaml`), and HTML documentation aligned with shipped behavior.
+- Standalone docs under `docs/` are maintained directly as HTML. Guard tests verify internal links and prevent stale references across `docs/**/*.html` (excluding `docs/assets/`), `README.md`, `CLAUDE.md`, `openapi/voicelayerd.v1.yaml`, and `systemd/voicelayerd.env.example`.
+- Before closing a task, run the authoritative verification chain below.
 - Use GitHub flow: feature branch per change, open PRs with `gh pr create`, and follow conventional commits.
 
 ## Commands
@@ -50,18 +55,22 @@ It is not a traditional input method editor. The product supports:
 - Authoritative verification chain:
 
   ```bash
-  cargo fmt --all \
-    && cargo clippy --all-targets --all-features -- -D warnings \
-    && cargo test --all \
-    && uv run ruff check python tests/python \
-    && uv run ruff format --check python tests/python \
-    && uv run pytest -q tests/python
+  cargo fmt --all -- --check \
+    && cargo clippy --workspace --all-targets -- -D warnings \
+    && cargo test --workspace \
+    && cargo run -p voicelayerd -- --export-openapi /tmp/voicelayerd.v1.yaml \
+    && diff -u openapi/voicelayerd.v1.yaml /tmp/voicelayerd.v1.yaml \
+    && pnpm --dir apps/desktop typecheck \
+    && pnpm --dir apps/desktop test \
+    && pnpm --dir apps/desktop build \
+    && shellcheck scripts/*.sh
   ```
 
-- Sync Python dev environment: `uv sync --group dev`
-- Run the daemon from source: `cargo run -p voicelayerd` (add `--project-root "$(pwd)"` or set `VOICELAYER_PROJECT_ROOT` when starting outside the repo root)
-- Inspect runtime environment and provider reachability: `cargo run -p voicelayer-cli -- doctor`
-- List host adapters and worker providers: `cargo run -p voicelayer-cli -- providers`
+- Regenerate OpenAPI 3.1 schema after route changes: `cargo run -p voicelayerd -- --export-openapi openapi/voicelayerd.v1.yaml`
+- Run the daemon from source: `cargo run -p voicelayerd`
+- Inspect runtime environment, host permissions, and provider reachability: `cargo run -p voicelayer-cli -- doctor`
+- Launch interactive terminal dictation TUI: `cargo run -p voicelayer-cli -- dictate ptt`
+- Run the Tauri desktop app in dev mode: `pnpm --dir apps/desktop dev` and `cargo run -p voicelayer-desktop`
 
 ## Domain Vocabulary
 

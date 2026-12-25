@@ -1,0 +1,26 @@
+[package]
+name = "voicelayer-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["extra-codecs"]
+extra-codecs = ["dep:symphonia"]
+vad-onnx = ["dep:ort"]
+
+[dependencies]
+cpal.workspace = true
+hound.workspace = true
+ort = { workspace = true, optional = true }
+ringbuf.workspace = true
+rubato.workspace = true
+symphonia = { workspace = true, optional = true }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+voicelayer-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -15,7 +15,10 @@ body:
         - daemon
         - cli
         - desktop
-        - worker
+        - audio
+        - inference
+        - host
+        - storage
         - docs
         - build
         - other

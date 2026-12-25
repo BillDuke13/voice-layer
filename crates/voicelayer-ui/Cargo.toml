@@ -1,9 +1,0 @@
-[package]
-name = "voicelayer-ui"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-rust-version.workspace = true
-
-# Dependency-free shared UI tokens for the desktop shell and terminal panel.
-[dependencies]

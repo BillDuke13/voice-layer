@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Audio &amp; Inference Pipeline — VoiceLayer</title>
+<link rel="stylesheet" href="../assets/style.css" />
+</head>
+<body>
+<a class="vl-skip-link" href="#main">Skip to main content</a>
+<header class="vl-header">
+  <a class="vl-brand" href="../index.html">VoiceLayer Docs</a>
+  <nav>
+    <a href="../index.html">Home</a>
+    <a href="overview.html">Architecture</a>
+    <a href="inference-pipeline.html" aria-current="page">Inference Pipeline</a>
+    <a href="host-injection.html">Host Injection</a>
+    <a href="../guides/asr-providers.html">ASR providers</a>
+  </nav>
+</header>
+<main id="main">
+<h1>Audio &amp; Inference Pipeline</h1>
+
+<h2>1. Real-Time Audio Capture &amp; DSP</h2>
+<p>
+  <code>voicelayer-audio</code> opens the selected microphone via <code>cpal</code>. The real-time
+  audio callback performs zero heap allocations and zero mutex locks: it folds interleaved frames
+  to mono <code>f32</code> and writes samples into a lock-free SPSC <code>ringbuf::HeapRb</code>.
+</p>
+<ul>
+  <li><strong>Resampling:</strong> A dedicated DSP thread drains the ring buffer and resamples
+      arbitrary device rates (e.g. 44.1 kHz / 48 kHz) to 16 kHz mono using
+      <code>rubato</code> anti-aliased Sinc interpolation.</li>
+  <li><strong>30 Hz Telemetry:</strong> Each frame computes RMS, peak dBFS, and an 8-band Goertzel
+      voice spectrum envelope published as <code>DaemonEvent::AudioLevel</code> over
+      <code>GET /v1/events/stream</code> to drive live waveforms in the Tauri HUD and Ratatui TUI.</li>
+  <li><strong>32 ms Streaming VAD:</strong> 512-sample (32 ms) frames pass through either Silero
+      ONNX VAD (feature-gated <code>vad-onnx</code>) or the built-in zero-dependency Energy VAD.
+      A configurable pre-roll ring buffer (default 300 ms) prevents clipping the start of words.</li>
+</ul>
+
+<h2>2. Concurrent Transcription &amp; Post-Processing</h2>
+<p>
+  When a speech segment closes in <code>VadStream</code> or <code>Fixed</code> mode,
+  <code>voicelayerd</code> dispatches transcription asynchronously on the active
+  <code>AsrEngine</code> without holding any global session lock. Audio is encoded to WAV in
+  memory (zero temp-file disk churn).
+</p>
+<ul>
+  <li><strong>Prompt Biasing:</strong> Enabled entries from the SQLite <code>vocabulary</code>
+      table are formatted into a token-budgeted <code>initial_prompt</code> hint.</li>
+  <li><strong>Deterministic Cleanup:</strong> Known hallucination artifacts are stripped,
+      overlapping CJK/Latin segment boundaries are stitched cleanly, vocabulary aliases are
+      normalized to canonical casing, and spoken snippets expand verbatim.</li>
+</ul>
+</main>
+</body>
+</html>

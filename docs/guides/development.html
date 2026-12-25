@@ -3,8 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Development Guide | VoiceLayer Documentation</title>
-<meta name="description" content="Repository layout, verification chain, worker discovery, daemon socket, and CLI runtime commands." />
+<title>Development &amp; Verification — VoiceLayer</title>
 <link rel="stylesheet" href="../assets/style.css" />
 </head>
 <body>
@@ -14,162 +13,35 @@
   <nav>
     <a href="../index.html">Home</a>
     <a href="../architecture/overview.html">Architecture</a>
-    <a href="../guides/development.html" aria-current="page">Development</a>
-    <a href="../guides/services.html">Services</a>
-    <a href="../guides/asr-providers.html">ASR providers</a>
-    <a href="../guides/llm-provider.html">LLM provider</a>
-    <a href="../guides/desktop.html">Desktop</a>
+    <a href="development.html" aria-current="page">Development</a>
+    <a href="services.html">Services</a>
   </nav>
 </header>
-
 <main id="main">
+<h1>Development &amp; Verification</h1>
 
-<h1 id="development-guide">Development Guide</h1>
+<h2>Authoritative Verification Chain</h2>
+<pre><code>cargo fmt --all -- --check \
+  &amp;&amp; cargo clippy --workspace --all-targets -- -D warnings \
+  &amp;&amp; cargo test --workspace \
+  &amp;&amp; cargo run -p voicelayerd -- --export-openapi /tmp/voicelayerd.v1.yaml \
+  &amp;&amp; diff -u openapi/voicelayerd.v1.yaml /tmp/voicelayerd.v1.yaml \
+  &amp;&amp; pnpm --dir apps/desktop typecheck \
+  &amp;&amp; pnpm --dir apps/desktop test \
+  &amp;&amp; pnpm --dir apps/desktop build \
+  &amp;&amp; shellcheck scripts/*.sh</code></pre>
 
-<nav id="TOC" role="doc-toc">
+<h2>Regenerating OpenAPI 3.1 Schema</h2>
+<p>Whenever a route or domain schema changes, regenerate the committed specification:</p>
+<pre><code>cargo run -p voicelayerd -- --export-openapi openapi/voicelayerd.v1.yaml</code></pre>
+
+<h2>Optional Native Inference Features</h2>
 <ul>
-<li><a href="#repository-layout">Repository Layout</a></li>
-<li><a href="#verification-chain">Verification Chain</a></li>
-<li><a href="#runtime-commands">Runtime Commands</a></li>
-<li><a href="#daemon-socket">Daemon Socket</a></li>
-<li><a href="#worker-project-root">Worker Project Root</a></li>
-<li><a href="#operational-notes">Operational Notes</a></li>
+  <li><code>cargo build -p voicelayerd --features native-onnx</code> enables in-process Silero ONNX VAD
+      and ONNX ASR engines (<code>Parakeet</code>, <code>SenseVoice</code>, <code>Moonshine</code>).</li>
+  <li><code>cargo build -p voicelayerd --features native-whisper</code> enables in-process
+      <code>whisper-rs</code> execution.</li>
 </ul>
-</nav>
-
-<h2 id="repository-layout">Repository Layout</h2>
-<ul>
-<li><code>crates/voicelayer-core</code>: shared domain types, config loading,
-and UDS HTTP/SSE client</li>
-<li><code>crates/voicelayerd</code>: daemon, <code>cpal</code> audio capture,
-dictation orchestrators, and <code>/v1</code> HTTP API</li>
-<li><code>crates/voicelayer-cli</code>: operator CLI and foreground push-to-talk
-TUI (binary: <code>vl</code>)</li>
-<li><code>crates/voicelayer-desktop</code>: multi-window iced GUI shell
-(binary: <code>vl-desktop</code>)</li>
-<li><code>crates/voicelayer-ui</code>: shared UI theme tokens and typography
-constants</li>
-<li><code>crates/voicelayer-testkit</code>: shared doc-parsing utilities for
-integration guard tests</li>
-<li><code>python/voicelayer_worker</code>: stdio JSON-RPC worker, Silero VAD
-pre-pass, and ASR/LLM provider drivers</li>
-<li><code>openapi/voicelayerd.v1.yaml</code>: OpenAPI 3.1 contract for the
-daemon control plane</li>
-<li><code>systemd/</code> and <code>launchd/</code>: Linux systemd user units,
-environment template, and macOS LaunchAgent plist</li>
-<li><code>scripts/</code>: installer, <code>whisper-server</code> wrapper, and
-whisper latency benchmark scripts</li>
-</ul>
-
-<h2 id="verification-chain">Verification Chain</h2>
-<p>Run the full verification sequence before opening or merging a pull request
-(also mirrored in <code>README.md</code>, <code>CLAUDE.md</code>, and CI):</p>
-<pre><code>cargo fmt --all
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all
-uv sync --group dev
-uv run ruff check python tests/python
-uv run ruff format --check python tests/python
-uv run pytest -q tests/python</code></pre>
-
-<h2 id="runtime-commands">Runtime Commands</h2>
-<pre><code>cargo run -p voicelayer-cli -- doctor
-cargo run -p voicelayer-cli -- providers
-cargo run -p voicelayer-cli -- preview compose "Write a concise technical summary."
-cargo run -p voicelayer-cli -- transcribe-file /path/to/sample.wav --language auto
-cargo run -p voicelayer-cli -- record-transcribe --duration-seconds 8 --language auto
-cargo run -p voicelayer-cli -- dictation start --language auto
-cargo run -p voicelayer-cli -- dictation start --mode fixed --segment-secs 8 --language auto
-cargo run -p voicelayer-cli -- dictation start --mode vad-gated --probe-secs 2 --max-segment-secs 30 --language auto
-cargo run -p voicelayer-cli -- dictation start --mode vad-gated --probe-secs 2 --max-segment-secs 30 --duration-seconds 10 --language auto
-cargo run -p voicelayer-cli -- dictation stop &lt;session-id&gt;
-cargo run -p voicelayer-cli -- dictation list
-cargo run -p voicelayer-cli -- dictation foreground-ptt --language auto
-cargo run -p voicelayer-cli -- hotkeys portal-status
-cargo run -p voicelayer-desktop</code></pre>
-
-<h2 id="daemon-socket">Daemon Socket</h2>
-<p>Default socket location:</p>
-<pre><code>$XDG_RUNTIME_DIR/voicelayer/daemon.sock</code></pre>
-<p>When <code>XDG_RUNTIME_DIR</code> is unset (for example on macOS), the daemon
-and clients fall back to <code>$TMPDIR/voicelayer/daemon.sock</code>. Override
-with <code>VOICELAYER_SOCKET_PATH</code>.</p>
-
-<h2 id="worker-project-root">Worker Project Root</h2>
-<p><code>voicelayerd</code> locates <code>python/voicelayer_worker</code> using
-<code>VOICELAYER_PROJECT_ROOT</code>, falling back to the current working
-directory when unset. From the repository root:</p>
-<pre><code>cargo run -p voicelayerd</code></pre>
-<p>To enable composition, rewrite, and translation, configure
-<code>VOICELAYER_LLM_ENDPOINT</code> and <code>VOICELAYER_LLM_MODEL</code> (see
-<a href="./llm-provider.html">LLM Provider</a>). To enable ASR, configure
-<code>whisper.cpp</code> or an optional GPU backend (see
-<a href="./asr-providers.html">ASR Providers</a>).</p>
-
-<h2 id="operational-notes">Operational Notes</h2>
-<ul>
-<li>Contract and documentation guard tests live in
-<code>crates/voicelayer-core/tests/openapi_contract_guards.rs</code>,
-<code>crates/voicelayer-core/tests/repo_consistency_guards.rs</code>,
-<code>crates/voicelayer-core/tests/doc_consistency_guards.rs</code>,
-<code>crates/voicelayerd/tests/api_contract_guards.rs</code>,
-<code>crates/voicelayerd/tests/worker_protocol_guards.rs</code>, and
-<code>crates/voicelayer-cli/tests/cli_doc_guards.rs</code>.</li>
-<li><code>compose</code>, <code>rewrite</code>, and <code>translate</code> call
-an OpenAI-compatible endpoint via
-<code>python/voicelayer_worker/providers/openai_compatible.py</code>. Unconfigured
-endpoints return JSON-RPC <code>-32004</code>; runtime failures return
-<code>-32005</code>.</li>
-<li><code>transcribe</code> runs the optional Silero VAD pre-pass in
-<code>python/voicelayer_worker/pipeline.py</code> before dispatching to
-<code>whisper-server</code>, <code>whisper-cli</code>, MiMo-V2.5-ASR, or
-Qwen3-ASR-1.7B. VAD failures annotate notes and fall back to the raw WAV.</li>
-<li>Live dictation runs via <code>POST /v1/sessions/dictation</code> and
-<code>POST /v1/sessions/dictation/stop</code>.
-<code>StartDictationRequest.segmentation</code> selects
-<code>{"mode": "one_shot"}</code> (default),
-<code>{"mode": "fixed", "segment_secs": N}</code>, or
-<code>{"mode": "vad_gated", "probe_secs": P, "max_segment_secs": M, "silence_gap_probes": G}</code>.</li>
-<li>Passing <code>--duration-seconds N</code> to <code>vl dictation start</code>
-waits <code>N</code> seconds after listening begins, stops the session
-automatically, and prints the final <code>DictationCaptureResult</code>.</li>
-<li><code>vl dictation list</code> calls <code>GET /v1/sessions</code> and shows
-all sessions seen since daemon startup so lost session IDs can be recovered.</li>
-<li><code>vl dictation foreground-ptt</code> opens a terminal-local push-to-talk
-panel. When the terminal supports keyboard release events it records while held;
-otherwise it toggles on press. Inside the panel: scroll with <code>j/k</code>,
-arrows, or <code>PageUp/PageDown</code>; press <code>c</code> to copy,
-<code>r</code> to restore clipboard text, <code>i</code> to re-inject,
-<code>s</code> to save under
-<code>$XDG_STATE_HOME/voicelayer/transcripts/</code> (override with
-<code>--save-dir</code>), and <code>d</code> to discard.</li>
-<li><code>vl dictation foreground-ptt</code> supports
-<code>--copy-on-stop</code>,
-<code>--default-stop-action &lt;none|copy|inject|save&gt;</code>,
-<code>--restore-clipboard-on-exit</code>,
-<code>--tmux-target-pane &lt;pane&gt;</code> (auto-discovers candidate panes
-inside tmux and refuses to paste into its own pane),
-<code>--wezterm-target-pane-id &lt;id&gt;</code>, and
-<code>--kitty-match &lt;match&gt;</code>.</li>
-<li>Persist CLI defaults with
-<code>cargo run -p voicelayer-cli -- config init-defaults</code>,
-<code>config path</code>, <code>config show</code>, and
-<code>config set foreground_ptt.default_stop_action inject</code>.</li>
-<li><code>vl hotkeys portal-status</code> checks host global hotkey support
-(XDG GlobalShortcuts portal on Linux, Carbon hotkeys on macOS).</li>
-<li>Autostarted local provider servers store PID, lock, and log state under
-<code>$XDG_RUNTIME_DIR/voicelayer/providers</code>.</li>
-<li>For installed user services on Linux or macOS, run
-<code>scripts/install.sh</code> (see <a href="./services.html">User Services</a>).</li>
-<li>Always invoke Python through <code>uv</code> rather than the system
-interpreter.</li>
-</ul>
-
 </main>
-
-<footer class="vl-footer">
-  <span>VoiceLayer: local-first voice composition layer for Ubuntu and macOS.</span>
-  <span>Documentation source: HTML files under <code>docs/</code>.</span>
-</footer>
 </body>
 </html>

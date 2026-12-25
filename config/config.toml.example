@@ -1,84 +1,101 @@
-# VoiceLayer unified configuration.
+# VoiceLayer v0.3 Unified Configuration
+# Copy to ~/.config/voicelayer/config.toml (Linux)
+# or ~/Library/Application Support/com.memenow.voicelayer/config.toml (macOS)
 #
-# Linux: ~/.config/voicelayer/config.toml
-# macOS: ~/Library/Application Support/com.memenow.voicelayer/config.toml
-#
-# Settings can also be overridden with VOICELAYER_* environment variables.
-# See docs/guides/asr-providers.html and docs/guides/llm-provider.html.
+# Environment overrides (`VOICELAYER_*`) take precedence over values here.
 
 [daemon]
 # socket_path = "/run/user/1000/voicelayer/daemon.sock"
-# project_root = "/path/to/voice-layer"   # required for service-launched daemons
-# worker_timeout_seconds = 600
+# data_dir = "~/.local/share/voicelayer"
+# models_dir = "~/.local/share/voicelayer/models"
+log_level = "info"
 
-[llm]
-# endpoint = "http://127.0.0.1:8080"
-# model = "gemma-3-1b-it"
-# api_key = ""
-# timeout_seconds = 60
-# auto_start = false
-# server_bin = "llama-server"
-# model_path = "/models/gemma.gguf"
-# hf_repo = "ggml-org/gemma-3-1b-it-GGUF"
-# server_args = "--ctx-size 8192"
-# launch_timeout_seconds = 45
-# poll_interval_seconds = 0.5
-
-[whisper]
-# model_path = "/models/ggml-base.en.bin"
-# binary = "whisper-cli"
-# timeout_seconds = 300
-# no_gpu = false
-# extra_args = ""
-
-[whisper_server]
-# host = "127.0.0.1"
-# port = 8188
-# timeout_seconds = 60
-# auto_start = false
-# server_bin = "whisper-server"
-# extra_args = ""
-# launch_timeout_seconds = 30
-# poll_interval_seconds = 0.5
+[audio]
+# input_device = "PipeWire Default Microphone"
+pre_roll_ms = 300
+max_duration_secs = 600
+level_fps = 30
 
 [vad]
-# enabled = false
-# model_path = "/models/silero-vad.onnx"
-# threshold = 0.5
-# min_speech_ms = 250
-# min_silence_ms = 100
-# speech_pad_ms = 30
-# max_segment_secs = 30
-# sample_rate = 16000
+# "auto" | "silero_onnx" | "energy" | "disabled"
+engine = "auto"
+# model_path = "~/.local/share/voicelayer/models/silero_vad_v5.onnx"
+threshold = 0.5
+min_speech_ms = 250
+min_silence_ms = 600
+speech_pad_ms = 120
+max_utterance_secs = 25
 
-[mimo_asr]
-# model_path = "/models/mimo-v2.5-asr"
-# tokenizer_path = "/models/mimo-audio-tokenizer"
-# repo_path = "/sources/MiMo-V2.5-ASR"
-# device = "cuda:0"
-# audio_tag = ""
-# timeout_seconds = 600
-# long_audio_split_seconds = 180
-# extra_args = ""
+[asr]
+# "whisper_server" | "whisper_native" | "openai_http"
+default_provider = "whisper_server"
+# default_model = "whisper-large-v3-turbo-q5_0"
+# language = "en" # omit for multilingual auto-detection
+translate_to_english = false
 
-[qwen3_asr]
-# model_path = "/models/qwen3-asr-1.7b"
-# device = "cuda:0"
-# torch_dtype = "bfloat16"
-# timeout_seconds = 600
-# long_audio_split_seconds = 0
-# extra_args = ""
+[asr.segmentation]
+# "vad_stream" | "one_shot" | "fixed"
+mode = "vad_stream"
 
-[foreground_ptt]
-# language = "en"
-# translate_to_english = false
-# keep_audio = false
-# key = "space"
+[asr.whisper_server]
+host = "127.0.0.1"
+port = 8188
+auto_start = false
+# server_bin = "/usr/local/bin/whisper-server"
+# model_path = "~/.local/share/voicelayer/models/ggml-large-v3-turbo-q5_0.bin"
+extra_args = []
+timeout_seconds = 120
+
+[asr.openai_http]
+# Optional external local or cloud OpenAI-compatible transcription endpoint:
+# endpoint = "http://127.0.0.1:8000/v1"
+# model = "whisper-1"
+# api_key = ""
+timeout_seconds = 120
+
+[llm]
+# Optional OpenAI-compatible chat endpoint for Compose / Rewrite / Translate / Quick Action:
+# endpoint = "http://127.0.0.1:8080/v1"
+# model = "gemma-4-e4b"
+# api_key = ""
+temperature = 0.2
+stream = true
+timeout_seconds = 60
+auto_start = false
+# server_bin = "/usr/local/bin/llama-server"
+# model_path = "~/.local/share/voicelayer/models/gemma-4-e4b-q4_k_m.gguf"
+server_args = []
+
+[injection]
+# "auto" | "gui_accessible" | "gui_clipboard" | "clipboard_only" | "terminal_bracketed_paste" | "terminal_tmux" | "terminal_wezterm" | "terminal_kitty_remote"
+default_target = "auto"
+auto_inject_on_stop = true
+restore_clipboard = true
+restore_delay_ms = 180
+# Terminal safety invariant: never auto-submit commands by default.
+auto_submit = false
+
+[hotkeys]
+toggle_dictation = "F9"
+push_to_talk = "Alt+Space"
+quick_action = "Super+Shift+V"
+paste_last = "Super+Shift+L"
+
+[ui]
+theme = "dark"
+hud_position = "top_center"
+show_hud_waveform = true
+reduce_motion = false
+start_minimized = false
+launch_at_login = false
+# default_output_language = "en"
+
+[terminal]
+ptt_key = "space"
+default_stop_action = "inject"
+copy_on_stop = false
+restore_clipboard_on_exit = true
 # tmux_target_pane = "%2"
-# wezterm_target_pane_id = "12"
-# kitty_match = "title:Output"
-# copy_on_stop = false
-# default_stop_action = "none"   # none | copy | inject | save
-# restore_clipboard_on_exit = false
-# save_dir = "~/Documents/voice-layer"
-# provider_id = "whisper_cpp"    # whisper_cpp | mimo_v2_5_asr | qwen3_asr_1_7b
+# wezterm_target_pane_id = "0"
+# kitty_match = "title:editor"
+# save_dir = "~/.local/share/voicelayer/transcripts"

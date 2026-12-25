@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>VoiceLayer Documentation</title>
-<meta name="description" content="Local-first voice composition layer for Ubuntu and macOS (Apple Silicon) desktops: dictation, composition, rewrite, and translation through a daemon, CLI/TUI, GUI shell, and host adapters." />
+<meta name="description" content="Pure-Rust local-first voice composition layer for Ubuntu GNOME Wayland and macOS Apple Silicon: live streaming dictation, structured composition, selection Quick Action, and OS host injection." />
 <link rel="stylesheet" href="assets/style.css" />
 </head>
 <body>
@@ -23,155 +23,75 @@
 </header>
 
 <main id="main">
-
-<h1>VoiceLayer</h1>
+<h1>VoiceLayer v0.3 Documentation</h1>
 <p>
-  <strong>VoiceLayer</strong> is a local-first voice composition layer for
-  Ubuntu and macOS (Apple Silicon) desktops. It provides low-latency dictation,
-  structured text composition, rewriting, and translation through a local
-  daemon, a CLI/TUI, a desktop GUI, and target-specific host adapters.
+  <strong>VoiceLayer</strong> is a local-first, 100% pure-Rust voice composition layer for
+  Ubuntu GNOME Wayland and macOS Apple Silicon desktops. It pairs a single native daemon
+  (<code>voicelayerd</code>) with a Tauri v2 desktop suite (<code>vl-desktop</code>) and a
+  Ratatui terminal studio (<code>vl</code>).
 </p>
 
 <div class="vl-callout">
-  <strong>Scope.</strong> VoiceLayer targets browser text fields, editors and
-  IDEs, terminal multiplexers (tmux, WezTerm, Kitty), and drafting workflows
-  that benefit from a preview step before insertion. It is not an IME candidate
-  window, a subtitle-only transcriber, or a cloud-only voice assistant.
+  <strong>Scope.</strong> VoiceLayer targets editors, browsers, IDEs, and terminal
+  multiplexers (<code>tmux</code>, WezTerm, Kitty) with real-time VAD dictation, focused
+  selection rewrites, searchable local history, personal vocabulary, and safe host text
+  injection. Local execution is the default; cloud OpenAI-compatible endpoints are strictly
+  optional.
 </div>
 
-<h2>Capabilities</h2>
-<ul>
-  <li>Rust workspace with <code>voicelayer-core</code> (shared domain, config,
-      and HTTP client), <code>voicelayerd</code> (daemon and <code>/v1</code>
-      Unix socket API), <code>voicelayer-cli</code> (<code>vl</code> CLI/TUI),
-      <code>voicelayer-desktop</code> (<code>vl-desktop</code> iced GUI),
-      <code>voicelayer-ui</code> (shared UI theme tokens), and
-      <code>voicelayer-testkit</code> (doc/test helpers).</li>
-  <li>Live dictation with one-shot, fixed-window segmented, and Silero VAD-gated
-      capture, per-session ASR provider selection, and Server-Sent Events on
-      <code>/v1/events/stream</code>.</li>
-  <li>Optional Silero VAD pre-pass in the Python worker that trims non-speech
-      before transcription across whisper.cpp, MiMo-V2.5-ASR, and
-      Qwen3-ASR-1.7B.</li>
-  <li>Local ASR via <code>whisper.cpp</code> (<code>whisper-cli</code> or
-      persistent <code>whisper-server</code> with optional autostart), plus
-      opt-in GPU backends (Xiaomi MiMo-V2.5-ASR and Apache-2.0 Alibaba
-      Qwen3-ASR-1.7B).</li>
-  <li>Composition, rewrite, and translation over any OpenAI-compatible chat
-      completions endpoint, with optional <code>llama-server</code> autostart
-      for local endpoints.</li>
-  <li>Persistent Rust-to-Python JSON-RPC bridge over stdio so large ASR models
-      stay warm in memory across requests.</li>
-  <li>User service definitions for Linux (systemd user units) and macOS
-      (LaunchAgent), installed by <code>scripts/install.sh</code>.</li>
-</ul>
-
-<h2>Documentation</h2>
-
+<h2>Core Architecture &amp; Guides</h2>
 <section>
   <h3>Architecture</h3>
   <div class="vl-card-grid">
     <article class="vl-card">
       <h3><a href="architecture/overview.html">Architecture Overview</a></h3>
-      <p>Runtime topology, crate boundaries, domain types, configuration
-         precedence, in-process audio capture, and dictation segmentation.</p>
+      <p>Pure-Rust workspace topology, crate boundaries, SQLite WAL + FTS5 storage, unified
+         <code>config.toml</code>, and code-first OpenAPI 3.1 generation via <code>utoipa</code>.</p>
     </article>
     <article class="vl-card">
-      <h3><a href="architecture/worker-protocol.html">Python Worker Protocol</a></h3>
-      <p>JSON-RPC 2.0 method set, error codes, persistent worker lifecycle,
-         unified Silero VAD pre-pass, and <code>python/voicelayer_worker</code>
-         module layout.</p>
+      <h3><a href="architecture/inference-pipeline.html">Audio &amp; Inference Pipeline</a></h3>
+      <p>Zero-allocation <code>cpal</code> capture, lock-free <code>ringbuf</code>,
+         <code>rubato</code> Sinc resampling, 32 ms streaming VAD, pluggable ASR/LLM traits,
+         and SHA-256 checksum-tracked model management (with pinned-digest enforcement).</p>
     </article>
     <article class="vl-card">
-      <h3><a href="architecture/host-injection.html">Host Injection Strategy</a></h3>
-      <p>Insertion priority for GUI targets (AT-SPI, clipboard, keyboard
-         simulation) and terminal targets (bracketed paste, terminal adapters).</p>
+      <h3><a href="architecture/host-injection.html">Host Injection &amp; Portals</a></h3>
+      <p>Ubuntu Wayland AT-SPI2 semantic editing, XDG RemoteDesktop &amp; GlobalShortcuts portals,
+         macOS <code>AXUIElement</code> / <code>NSPasteboard</code>, and safe terminal injection.</p>
     </article>
   </div>
 </section>
 
 <section>
-  <h3>Guides</h3>
+  <h3>Operator &amp; Contributor Guides</h3>
   <div class="vl-card-grid">
     <article class="vl-card">
-      <h3><a href="guides/development.html">Development Guide</a></h3>
-      <p>Workspace layout, verification commands, worker discovery, and local
-         CLI runtime workflows.</p>
+      <h3><a href="guides/asr-providers.html">ASR Providers &amp; Models</a></h3>
+      <p>Managed <code>whisper-server</code>, native ONNX (Parakeet / SenseVoice / Moonshine),
+         <code>whisper-rs</code>, OpenAI-compatible HTTP endpoints, and <code>vl models</code>.</p>
+    </article>
+    <article class="vl-card">
+      <h3><a href="guides/llm-provider.html">LLM Workflows &amp; Streaming</a></h3>
+      <p>Compose, Rewrite, Translate, and Selection Quick Action over local <code>llama-server</code>,
+         Ollama, vLLM, or optional cloud OpenAI-compatible endpoints with SSE token streaming.</p>
+    </article>
+    <article class="vl-card">
+      <h3><a href="guides/desktop.html">Tauri v2 Desktop App &amp; Hotkeys</a></h3>
+      <p>Multi-window Studio, frameless live-waveform HUD pill, Spotlight Quick Action bar,
+         system tray, and Push-to-Talk global shortcuts.</p>
     </article>
     <article class="vl-card">
       <h3><a href="guides/services.html">User Services (Linux &amp; macOS)</a></h3>
-      <p><code>scripts/install.sh</code>, systemd user units, macOS LaunchAgent,
-         environment configuration, and Docker overrides for
-         <code>whisper-server</code>.</p>
+      <p>Installing binaries with <code>scripts/install.sh</code>, systemd user units, and macOS
+         LaunchAgent setup.</p>
     </article>
     <article class="vl-card">
-      <h3><a href="guides/asr-providers.html">ASR Providers</a></h3>
-      <p>Configuring <code>whisper-cli</code>, persistent
-         <code>whisper-server</code>, Silero VAD, MiMo-V2.5-ASR, and
-         Qwen3-ASR-1.7B.</p>
-    </article>
-    <article class="vl-card">
-      <h3><a href="guides/llm-provider.html">LLM Provider</a></h3>
-      <p>Configuring an OpenAI-compatible chat endpoint, optional
-         <code>llama-server</code> autostart, and
-         <code>VOICELAYER_LLM_*</code> settings.</p>
-    </article>
-    <article class="vl-card">
-      <h3><a href="guides/desktop.html">Desktop Shell</a></h3>
-      <p>Using <code>vl-desktop</code>: panels, capture HUD, optional tray icon,
-         global hotkeys, and client-side environment variables.</p>
+      <h3><a href="guides/development.html">Development &amp; Verification</a></h3>
+      <p>Building Rust and TypeScript targets, regenerating <code>openapi/voicelayerd.v1.yaml</code>,
+         and running the full verification chain.</p>
     </article>
   </div>
 </section>
-
-<h2>Quick Start</h2>
-
-<p>Build the release binaries, sync the Python worker environment, and start the
-   daemon from the repository root:</p>
-
-<pre><code>cargo build --release --bin voicelayerd --bin vl --bin vl-desktop
-uv sync --group dev
-cargo run -p voicelayerd</code></pre>
-
-<p>Check daemon health and registered providers:</p>
-
-<pre><code>cargo run -p voicelayer-cli -- doctor
-cargo run -p voicelayer-cli -- providers</code></pre>
-
-<p>Record and transcribe a short clip, drive a live dictation session, or open
-   the terminal push-to-talk panel:</p>
-
-<pre><code>cargo run -p voicelayer-cli -- record-transcribe --duration-seconds 8 --language auto
-cargo run -p voicelayer-cli -- dictation start --language auto
-cargo run -p voicelayer-cli -- dictation stop &lt;session-id&gt;
-cargo run -p voicelayer-cli -- dictation foreground-ptt --language auto</code></pre>
-
-<h2>Verification Chain</h2>
-
-<p>Run the full check sequence before opening a pull request (see
-   <a href="guides/development.html">Development Guide</a>):</p>
-
-<pre><code>cargo fmt --all
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all
-uv sync --group dev
-uv run ruff check python tests/python
-uv run ruff format --check python tests/python
-uv run pytest -q tests/python</code></pre>
-
-<h2>Documentation Sources</h2>
-
-<p>The HTML files under <code>docs/</code> are edited directly. Integration
-   guard tests validate links, file paths, API routes, environment variables,
-   and protocol methods across <code>docs/</code>, <code>README.md</code>,
-   <code>CLAUDE.md</code>, <code>openapi/voicelayerd.v1.yaml</code>, and
-   <code>systemd/voicelayerd.env.example</code>.</p>
-
 </main>
-
-<footer class="vl-footer">
-  <span>VoiceLayer: local-first voice composition layer for Ubuntu and macOS.</span>
-  <span>Repository: <a href="https://github.com/memenow/voice-layer"><code>memenow/voice-layer</code></a></span>
-</footer>
 </body>
 </html>

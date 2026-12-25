@@ -5,27 +5,32 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = []
+native-onnx = ["voicelayer-audio/vad-onnx", "voicelayer-inference/native-onnx"]
+native-whisper = ["voicelayer-inference/native-whisper"]
+
 [dependencies]
 axum.workspace = true
 clap.workspace = true
-cpal.workspace = true
 futures-util.workspace = true
-hound.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+utoipa.workspace = true
+utoipa-axum.workspace = true
 uuid.workspace = true
+voicelayer-audio.workspace = true
 voicelayer-core.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-zbus.workspace = true
+voicelayer-host.workspace = true
+voicelayer-inference.workspace = true
+voicelayer-storage.workspace = true
 
 [dev-dependencies]
-http-body-util.workspace = true
 tempfile.workspace = true
-tower.workspace = true
 voicelayer-testkit.workspace = true

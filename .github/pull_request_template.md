@@ -10,14 +10,14 @@
 
 ## Verification
 
-Run the verification chain locally with Rust 1.100 and Python 3.12 via `uv`. Check each item or explain any skip.
+Run the authoritative verification chain locally with Rust 1.100+ and pnpm 12+ / Node.js 22+. Check each item or explain any skip.
 
-- [ ] `cargo fmt --all`
-- [ ] `cargo clippy --all-targets --all-features -- -D warnings`
-- [ ] `cargo test --all`
-- [ ] `uv run ruff check python tests/python`
-- [ ] `uv run ruff format --check python tests/python`
-- [ ] `uv run pytest -q tests/python`
+- [ ] `cargo fmt --all -- --check`
+- [ ] `cargo clippy --workspace --all-targets -- -D warnings`
+- [ ] `cargo test --workspace`
+- [ ] `cargo run -p voicelayerd -- --export-openapi /tmp/voicelayerd.v1.yaml && diff -u openapi/voicelayerd.v1.yaml /tmp/voicelayerd.v1.yaml`
+- [ ] `pnpm --dir apps/desktop typecheck && pnpm --dir apps/desktop test && pnpm --dir apps/desktop build`
+- [ ] `shellcheck scripts/*.sh`
 - [ ] Manual check of the affected runtime path
 
 ## Linked issue

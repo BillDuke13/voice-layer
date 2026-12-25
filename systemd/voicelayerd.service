@@ -1,6 +1,8 @@
 [Unit]
-Description=VoiceLayer local daemon
-After=default.target
+Description=VoiceLayer Local Voice Composition Daemon
+Documentation=https://github.com/BillDuke13/voice-layer
+After=graphical-session.target pipewire.service pulseaudio.service
+Wants=graphical-session.target
 
 [Service]
 Type=simple
@@ -8,6 +10,11 @@ EnvironmentFile=-%h/.config/voicelayer/voicelayerd.env
 ExecStart=%h/.local/bin/voicelayerd
 Restart=on-failure
 RestartSec=2
+RuntimeDirectory=voicelayer
+RuntimeDirectoryMode=0700
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=-%t/voicelayer -%h/.local/share/voicelayer -%h/.config/voicelayer
 
 [Install]
 WantedBy=default.target

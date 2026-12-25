@@ -1,180 +1,118 @@
-//! Long-running VoiceLayer daemon.
-//!
-//! Serves the `/v1` HTTP control API over a Unix domain socket, supervises one
-//! persistent Python worker for ASR and LLM calls, manages in-process audio
-//! capture, and streams lifecycle events over Server-Sent Events.
-//!
-//! Modules: `api/` (router, handlers, RFC 9457 errors), `audio` (`cpal`
-//! capture), `dictation/` (one-shot, fixed, and VAD-gated pipelines), `events`
-//! (broadcast bus), `platform/` (OS capability probes), `session` (bounded
-//! in-memory store), and `worker/` (persistent stdio JSON-RPC client).
+//! Pure-Rust local daemon serving the `/v1` HTTP + SSE API over a Unix domain socket.
 
 pub mod api;
-pub mod audio;
 pub mod dictation;
 pub mod events;
-pub mod platform;
-pub mod session;
-pub mod worker;
+pub mod state;
+pub mod workflows;
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::future::Future;
+use std::io;
+use std::path::Path;
 
-use tokio::net::UnixListener;
-use tokio::sync::{Mutex, RwLock};
-use tracing::{info, warn};
-use voicelayer_core::{VoiceLayerConfig, default_runtime_dir};
+use axum::Router;
+use tokio::net::{UnixListener, UnixStream};
+use tracing::info;
 
-use crate::{
-    api::{AppState, refresh_health_state},
-    events::EventBus,
-    session::SessionStore,
-    worker::WorkerCommand,
-};
+pub use api::{ApiDoc, build_router_and_openapi, generate_openapi_yaml};
+pub use state::AppState;
 
-pub use worker::{WorkerCallError, WorkerHealthResult, WorkerPreviewPayload};
-
-/// Runtime configuration for [`run_daemon`].
-#[derive(Debug, Clone)]
-pub struct DaemonConfig {
-    pub socket_path: PathBuf,
-    pub project_root: PathBuf,
-    pub worker_command: WorkerCommand,
-    pub settings: VoiceLayerConfig,
-    pub version: String,
+#[derive(Debug, thiserror::Error)]
+pub enum DaemonError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("storage error: {0}")]
+    Storage(#[from] voicelayer_storage::StorageError),
+    #[error("configuration error: {0}")]
+    Config(#[from] voicelayer_core::ConfigError),
 }
 
-impl DaemonConfig {
-    /// Load settings from `config.toml` (with `VOICELAYER_*` overrides) using `socket_path`.
-    pub fn new(socket_path: PathBuf) -> Self {
-        let settings = VoiceLayerConfig::load().unwrap_or_else(|error| {
-            warn!(%error, "failed to load config file; falling back to defaults + env");
-            VoiceLayerConfig::default_with_env()
-        });
-        Self::with_settings(Some(socket_path), None, settings)
+#[cfg(unix)]
+fn current_euid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
     }
+    // SAFETY: geteuid has no preconditions and takes no arguments.
+    unsafe { geteuid() }
+}
 
-    /// Load settings from `config.toml` with explicit `socket_path` and `project_root`.
-    pub fn with_project_root(socket_path: PathBuf, project_root: PathBuf) -> Self {
-        let settings = VoiceLayerConfig::load().unwrap_or_else(|error| {
-            warn!(%error, "failed to load config file; falling back to defaults + env");
-            VoiceLayerConfig::default_with_env()
-        });
-        Self::with_settings(Some(socket_path), Some(project_root), settings)
-    }
-
-    /// Build daemon config from explicit overrides and a loaded [`VoiceLayerConfig`].
-    pub fn with_settings(
-        socket_path: Option<PathBuf>,
-        project_root: Option<PathBuf>,
-        settings: VoiceLayerConfig,
-    ) -> Self {
-        let socket_path = socket_path.unwrap_or_else(|| settings.daemon.socket_path());
-        let project_root = project_root.unwrap_or_else(|| settings.daemon.project_root());
-        let inference_timeout = Duration::from_secs(settings.daemon.worker_timeout_seconds.max(1));
-        let worker_command = WorkerCommand::discover(project_root.clone())
-            .with_init_payload(settings.worker_payload())
-            .with_inference_timeout(inference_timeout);
-        Self {
-            socket_path,
-            project_root,
-            worker_command,
-            settings,
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+/// Bind an owner-only (`0700` dir / `0600` socket) Unix domain socket and serve `router`
+/// until `shutdown` resolves.
+pub async fn serve_unix_socket(
+    socket_path: &Path,
+    router: Router,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), DaemonError> {
+    if let Some(parent) = socket_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        if parent.symlink_metadata().is_err() {
+            std::fs::create_dir_all(parent)?;
         }
-    }
-}
-
-/// Bind the `/v1` API on the configured Unix socket and serve until Ctrl+C or SIGTERM.
-pub async fn run_daemon(config: DaemonConfig) -> std::io::Result<()> {
-    let socket_dir = config
-        .socket_path
-        .parent()
-        .map(std::path::Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-    tokio::fs::create_dir_all(&socket_dir).await?;
-    set_owner_only(&socket_dir).await;
-
-    let recordings_dir = default_runtime_dir().join("dictation");
-    tokio::fs::create_dir_all(&recordings_dir).await?;
-    set_owner_only(&recordings_dir).await;
-
-    if tokio::fs::try_exists(&config.socket_path).await? {
-        tokio::fs::remove_file(&config.socket_path).await?;
-    }
-    let listener = UnixListener::bind(&config.socket_path)?;
-    set_owner_only(&config.socket_path).await;
-
-    let state = AppState {
-        sessions: SessionStore::new(),
-        active: Arc::new(Mutex::new(HashMap::new())),
-        events: EventBus::new(),
-        health: Arc::new(RwLock::new(None)),
-        config: Arc::new(config),
-        test_audio_silence: None,
-    };
-
-    // Keep cached health fresh without eagerly spawning an idle worker.
-    let refresher_state = state.clone();
-    tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(api::HEALTH_REFRESH_INTERVAL);
-        loop {
-            ticker.tick().await;
-            let warm = refresher_state.health.read().await.is_some();
-            if warm || refresher_state.config.worker_command.is_running().await {
-                refresh_health_state(&refresher_state).await;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let meta = std::fs::symlink_metadata(parent)?;
+            if !meta.file_type().is_dir() {
+                return Err(DaemonError::Io(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "socket parent `{}` is not a regular directory (refusing symlink or non-dir)",
+                        parent.display()
+                    ),
+                )));
             }
+            let uid = current_euid();
+            if meta.uid() != uid {
+                return Err(DaemonError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "socket parent `{}` is owned by uid {}, expected current uid {}",
+                        parent.display(),
+                        meta.uid(),
+                        uid
+                    ),
+                )));
+            }
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
         }
-    });
+    }
 
-    let socket_path = state.config.socket_path.clone();
-    let worker = state.config.worker_command.clone();
-    let app = api::router(state);
+    if let Ok(meta) = std::fs::symlink_metadata(socket_path) {
+        if meta.file_type().is_symlink() || meta.file_type().is_dir() {
+            return Err(DaemonError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "refusing to replace non-socket path `{}`",
+                    socket_path.display()
+                ),
+            )));
+        }
+        // Probe whether another live daemon already owns this socket before unlinking.
+        if UnixStream::connect(socket_path).await.is_ok() {
+            return Err(DaemonError::Io(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!(
+                    "another voicelayerd instance is already listening on `{}`",
+                    socket_path.display()
+                ),
+            )));
+        }
+        std::fs::remove_file(socket_path)?;
+    }
 
-    info!(socket_path = %socket_path.display(), "starting VoiceLayer daemon");
-    let serve_result = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await;
-
-    worker.shutdown().await;
-    let _ = tokio::fs::remove_file(&socket_path).await;
-    serve_result
-}
-
-async fn set_owner_only(path: &std::path::Path) {
+    let listener = UnixListener::bind(socket_path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let permissions =
-            std::fs::Permissions::from_mode(if path.is_dir() { 0o700 } else { 0o600 });
-        if let Err(error) = tokio::fs::set_permissions(path, permissions).await {
-            warn!(%error, path = %path.display(), "failed to tighten permissions");
-        }
+        std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o600))?;
     }
-}
 
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        if let Err(error) = tokio::signal::ctrl_c().await {
-            warn!(%error, "failed to listen for Ctrl+C");
-        }
-    };
+    info!(socket = %socket_path.display(), "voicelayerd listening on Unix domain socket");
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown)
+        .await?;
 
-    #[cfg(unix)]
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut signal) => {
-                signal.recv().await;
-            }
-            Err(error) => warn!(%error, "failed to listen for SIGTERM"),
-        }
-    };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
-    }
-    info!("shutdown signal received; stopping daemon");
+    let _ = std::fs::remove_file(socket_path);
+    Ok(())
 }

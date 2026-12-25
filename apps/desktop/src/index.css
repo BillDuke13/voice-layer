@@ -1,0 +1,89 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --vl-bg: #0c0e11;
+    --vl-rail: #111419;
+    --vl-panel: #161a21;
+    --vl-elevated: #1c222b;
+    --vl-border: rgba(255, 255, 255, 0.08);
+    --vl-border-strong: rgba(255, 255, 255, 0.14);
+    --vl-text: #eef1f6;
+    --vl-text-muted: #8b94a3;
+    --vl-accent: #10b981;
+    --vl-accent-soft: rgba(16, 185, 129, 0.14);
+    --vl-danger: #ef4444;
+    --vl-warn: #f59e0b;
+    color-scheme: dark;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    font-family:
+      "Inter",
+      -apple-system,
+      BlinkMacSystemFont,
+      "Segoe UI",
+      Roboto,
+      sans-serif;
+    background-color: var(--vl-bg);
+    color: var(--vl-text);
+  }
+
+  body.vl-transparent,
+  body.vl-transparent #root {
+    background-color: transparent !important;
+  }
+
+  code,
+  kbd,
+  pre,
+  .font-mono {
+    font-family:
+      "JetBrains Mono",
+      "Fira Code",
+      ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      monospace;
+  }
+}
+
+.vl-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.vl-panel {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.024) 0%, rgba(255, 255, 255, 0.008) 100%),
+    var(--vl-panel);
+  border: 1px solid var(--vl-border);
+}
+
+.vl-elevated {
+  background: var(--vl-elevated);
+  border: 1px solid var(--vl-border);
+}
+
+.vl-kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 1.2;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #cbd5e1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

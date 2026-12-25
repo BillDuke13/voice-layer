@@ -1,19 +1,29 @@
-//! Typed lifecycle events streamed over `GET /v1/events/stream`.
+//! Typed real-time daemon events streamed over `GET /v1/events/stream`.
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::now_epoch_millis;
+use super::{InjectionReceipt, TranscriptChunk, now_epoch_millis};
 
 /// Daemon event payload. The `event_type` tag matches the SSE `event:` field.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq)]
 #[serde(tag = "event_type", rename_all = "snake_case")]
 pub enum DaemonEvent {
-    DictationSessionCreated {
+    DictationSessionStarted {
         session_id: Uuid,
     },
-    DictationListening {
+    /// ~30 Hz real-time microphone energy and 8-band spectrum envelope for HUD/TUI waveforms.
+    AudioLevel {
         session_id: Uuid,
+        rms: f32,
+        peak_db: f32,
+        bands: [f32; 8],
+        speech_active: bool,
+    },
+    /// Incremental or finalized ASR transcript chunk.
+    TranscriptDelta {
+        chunk: TranscriptChunk,
     },
     DictationTranscribing {
         session_id: Uuid,
@@ -21,65 +31,35 @@ pub enum DaemonEvent {
     DictationCompleted {
         session_id: Uuid,
         transcript_chars: usize,
+        text: String,
+    },
+    DictationCancelled {
+        session_id: Uuid,
     },
     DictationFailed {
         session_id: Uuid,
         detail: String,
     },
-    DictationSegmentedStarted {
-        session_id: Uuid,
-        segment_secs: u32,
+    /// Streaming LLM token emitted during compose/rewrite/translate/selection-action.
+    LlmToken {
+        job_id: Uuid,
+        delta: String,
+        done: bool,
     },
-    DictationVadGatedStarted {
-        session_id: Uuid,
-        probe_secs: u32,
-        max_segment_secs: u32,
-        silence_gap_probes: u32,
-    },
-    ProbeAnalyzed {
-        session_id: Uuid,
-        probe_id: u32,
-        has_speech: bool,
-        speech_ratio: f32,
-    },
-    SpeechUnitFlushed {
-        session_id: Uuid,
-        unit_id: u32,
-    },
-    SpeechUnitTranscribed {
-        session_id: Uuid,
-        unit_id: u32,
-        transcript_chars: usize,
-    },
-    SegmentRecorded {
-        session_id: Uuid,
-        segment_id: u32,
-    },
-    SegmentTranscribed {
-        session_id: Uuid,
-        segment_id: u32,
-        transcript_chars: usize,
-    },
-    SegmentTranscribeFailed {
-        session_id: Uuid,
-        segment_id: u32,
-        detail: String,
-    },
-    ComposeJobCreated {
+    WorkflowCompleted {
+        job_id: Uuid,
         title: String,
     },
-    RewriteJobCreated {
-        title: String,
+    InjectionCompleted {
+        receipt: InjectionReceipt,
     },
-    TranslateJobCreated {
-        title: String,
+    ModelDownloadProgress {
+        model_id: String,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+        stage: String,
     },
-    TranscriptionCompleted {
-        transcript_chars: usize,
-    },
-    WorkerProvidersUnavailable {
-        detail: String,
-    },
+    ConfigUpdated,
     /// Synthesized when an SSE subscriber lags behind the broadcast channel.
     EventsLost {
         count: u64,
@@ -90,31 +70,25 @@ impl DaemonEvent {
     /// Stable wire name used as the SSE `event:` field.
     pub fn name(&self) -> &'static str {
         match self {
-            Self::DictationSessionCreated { .. } => "dictation_session_created",
-            Self::DictationListening { .. } => "dictation_listening",
+            Self::DictationSessionStarted { .. } => "dictation_session_started",
+            Self::AudioLevel { .. } => "audio_level",
+            Self::TranscriptDelta { .. } => "transcript_delta",
             Self::DictationTranscribing { .. } => "dictation_transcribing",
             Self::DictationCompleted { .. } => "dictation_completed",
+            Self::DictationCancelled { .. } => "dictation_cancelled",
             Self::DictationFailed { .. } => "dictation_failed",
-            Self::DictationSegmentedStarted { .. } => "dictation_segmented_started",
-            Self::DictationVadGatedStarted { .. } => "dictation_vad_gated_started",
-            Self::ProbeAnalyzed { .. } => "probe_analyzed",
-            Self::SpeechUnitFlushed { .. } => "speech_unit_flushed",
-            Self::SpeechUnitTranscribed { .. } => "speech_unit_transcribed",
-            Self::SegmentRecorded { .. } => "segment_recorded",
-            Self::SegmentTranscribed { .. } => "segment_transcribed",
-            Self::SegmentTranscribeFailed { .. } => "segment_transcribe_failed",
-            Self::ComposeJobCreated { .. } => "compose_job_created",
-            Self::RewriteJobCreated { .. } => "rewrite_job_created",
-            Self::TranslateJobCreated { .. } => "translate_job_created",
-            Self::TranscriptionCompleted { .. } => "transcription_completed",
-            Self::WorkerProvidersUnavailable { .. } => "worker_providers_unavailable",
+            Self::LlmToken { .. } => "llm_token",
+            Self::WorkflowCompleted { .. } => "workflow_completed",
+            Self::InjectionCompleted { .. } => "injection_completed",
+            Self::ModelDownloadProgress { .. } => "model_download_progress",
+            Self::ConfigUpdated => "config_updated",
             Self::EventsLost { .. } => "events_lost",
         }
     }
 }
 
 /// Timestamped wrapper around a [`DaemonEvent`] emitted on the SSE stream.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq)]
 pub struct EventEnvelope {
     pub created_at_millis: u64,
     #[serde(flatten)]
@@ -122,7 +96,6 @@ pub struct EventEnvelope {
 }
 
 impl EventEnvelope {
-    /// Stamp `event` with the current epoch-millisecond timestamp.
     pub fn new(event: DaemonEvent) -> Self {
         Self {
             created_at_millis: now_epoch_millis(),
